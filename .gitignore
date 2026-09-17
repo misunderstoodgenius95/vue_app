@@ -38,3 +38,6 @@ pnpm-debug.log*
 
 # test output
 coverage/
+
+# HTML intermedio della relazione (rigenerabile con npm run docs:html)
+docs/relazione-tecnica.html

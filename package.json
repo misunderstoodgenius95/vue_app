@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Gym management system — Vue 3 Composition API front end with a Node.js API",
+  "description": "Gym management system \u2014 Vue 3 Composition API front end with a Node.js API",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -18,7 +18,9 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:server": "npm --prefix server test",
-    "seed": "npm --prefix server run seed"
+    "seed": "npm --prefix server run seed",
+    "docs:html": "python3 tools/tex2html.py docs/relazione-tecnica.tex docs/relazione-tecnica.html",
+    "docs:pdf": "npm run docs:html && node tools/html2pdf.mjs docs/relazione-tecnica.html docs/relazione-tecnica.pdf"
   },
   "dependencies": {
     "pinia": "^2.2.6",

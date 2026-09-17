@@ -1,0 +1,2785 @@
+\documentclass[11pt,a4paper,oneside]{report}
+
+% ---------------------------------------------------------------------------
+% Relazione tecnica del progetto "Ironwood Gym".
+% Compilazione:  pdflatex relazione-tecnica.tex  (due volte, per indice e
+% riferimenti incrociati).
+% ---------------------------------------------------------------------------
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[italian]{babel}
+\usepackage[a4paper,margin=2.6cm]{geometry}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{RGB}{246,247,249}
+\definecolor{codekw}{RGB}{29,78,216}
+\definecolor{codestr}{RGB}{15,123,82}
+\definecolor{codecmt}{RGB}{102,112,133}
+\definecolor{rulegray}{RGB}{226,229,235}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecmt}\itshape,
+  numbers=left,
+  numberstyle=\tiny\color{codecmt},
+  numbersep=8pt,
+  frame=single,
+  rulecolor=\color{rulegray},
+  breaklines=true,
+  breakatwhitespace=true,
+  showstringspaces=false,
+  columns=fullflexible,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=2em,
+  framexleftmargin=2em
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\itshape Ironwood Gym --- Relazione tecnica}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{\Huge\textbf{Ironwood Gym}\\[0.4cm]
+\Large Sistema di gestione palestra\\[0.2cm]
+\large Relazione tecnica del codice sorgente}
+\author{Vue 3 (Composition API) + Node.js}
+\date{17 settembre 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\chapter{Introduzione}
+\label{cap:introduzione}
+
+\section{Scopo del documento}
+
+Questo documento descrive, file per file, il codice sorgente del progetto
+\texttt{vue\_app}: un sistema di gestione per palestre composto da
+un'applicazione web scritta in Vue 3 con la Composition API e da un server
+REST scritto in Node.js.
+
+L'obiettivo non è fornire un manuale d'uso, ma spiegare \emph{perché} il
+codice è scritto così: quali responsabilità ha ogni modulo, quali decisioni
+di progettazione sono state prese, e quali regole di dominio sono applicate e
+dove. Ogni capitolo segue lo stesso schema: responsabilità del modulo,
+struttura interna, estratti di codice commentati e note sulle conseguenze
+pratiche delle scelte fatte.
+
+\section{Cosa fa il sistema}
+
+Il sistema copre il lavoro quotidiano della reception e della direzione di una
+palestra:
+
+\begin{itemize}
+  \item \textbf{Soci (members)}: anagrafica, ricerca, filtri per stato e
+        abbonamento, paginazione, scheda individuale con storico visite e
+        prenotazioni.
+  \item \textbf{Abbonamenti (plans)}: prezzo, durata in giorni, crediti lezione,
+        ritiro dal listino, conteggio dei soci associati.
+  \item \textbf{Istruttori (trainers)}: profilo, specializzazioni, stato
+        attivo/ritirato, numero di corsi tenuti.
+  \item \textbf{Corsi (classes)}: calendario raggruppato per giorno, capienza,
+        sala, istruttore, stato del corso, elenco iscritti.
+  \item \textbf{Prenotazioni (bookings)}: iscrizione di un socio a un corso,
+        registrazione della presenza, assenza ingiustificata, annullamento.
+  \item \textbf{Ingressi (check-ins)}: ricerca rapida del socio al banco e
+        registrazione dell'ingresso, con elenco degli ingressi di giornata.
+  \item \textbf{Cruscotto (dashboard)}: soci attivi, ingressi odierni,
+        andamento delle presenze a sette giorni, saturazione dei corsi e
+        ricavo mensile ricorrente.
+  \item \textbf{Autenticazione}: accesso con token JWT e due ruoli,
+        \texttt{admin} e \texttt{staff}.
+\end{itemize}
+
+\section{Le due metà del progetto}
+
+Il repository contiene due applicazioni che vivono nello stesso albero di
+directory ma sono indipendenti:
+
+\begin{itemize}
+  \item \texttt{server/} --- API REST in Node.js. Circa 1850 righe di codice
+        sorgente più 615 righe di test. Non ha \emph{alcuna} dipendenza a
+        runtime: usa solo la libreria standard di Node.
+  \item \texttt{src/} --- applicazione a pagina singola in Vue 3 e TypeScript,
+        compilata da Vite. Circa 4690 righe di codice sorgente più 230 righe
+        di test unitari.
+\end{itemize}
+
+\section{Una premessa onesta sulla verifica}
+
+Il codice del server è stato eseguito e verificato: la suite di 40 test di
+integrazione passa e gli endpoint sono stati provati con \texttt{curl} sul
+server realmente in ascolto. Il codice del front end, invece, \emph{non} è
+stato eseguito: l'ambiente in cui il progetto è stato sviluppato blocca
+l'accesso al registro npm, quindi non è stato possibile installare Vue, Vite
+e Vitest, né eseguire \texttt{vue-tsc} o i test unitari.
+
+Per compensare sono stati eseguiti controlli statici scritti su misura: tutti
+i percorsi di import risolvono a file esistenti, i blocchi dei Single File
+Component sono bilanciati, i tag dei template si annidano correttamente e ogni
+componente usato in un template risulta importato. Questi controlli hanno già
+individuato un errore reale (il collegamento \texttt{/} della barra laterale
+che risultava attivo su ogni rotta). Restano comunque possibili errori di tipo
+che solo \texttt{vue-tsc} può rilevare: il primo comando da eseguire su una
+macchina con rete aperta è \texttt{npm install \&\& npm run type-check}.
+
+\chapter{Architettura}
+\label{cap:architettura}
+
+\section{Visione d'insieme}
+
+L'architettura è volutamente convenzionale: un client che parla con un server
+attraverso HTTP e JSON, senza stato condiviso se non il token di accesso.
+
+\begin{lstlisting}[caption={Flusso di una richiesta, dal browser al dato salvato}]
+  Browser
+     |
+     |  fetch('/api/...')  +  Authorization: Bearer <token>
+     v
+  [ src/services/api-client.ts ]        wrapper su fetch, gestione errori
+     |
+     |  in sviluppo: proxy di Vite  localhost:5173 -> localhost:4000
+     v
+  [ server/src/app.js ]                 CORS, parsing del corpo, errori
+     |
+     v
+  [ server/src/routes/index.js ]        instradamento + guardie di ruolo
+     |
+     v
+  [ server/src/services/*.js ]          regole di dominio
+     |
+     v
+  [ server/src/db/store.js ]            collezioni in memoria
+     |
+     v
+  data/db.json                          scrittura atomica su disco
+\end{lstlisting}
+
+\section{Principi seguiti}
+
+\begin{description}
+  \item[Le regole di dominio stanno sul server.] Il front end non decide mai se
+        una prenotazione è lecita: lo chiede al server e mostra la risposta.
+        La capienza di un corso, la validità di un abbonamento e l'unicità
+        di una email sono verificate in \texttt{server/src/services/}, così
+        che un client diverso (un'app mobile, uno script) non possa aggirarle.
+  \item[Un solo formato di errore.] Ogni risposta di errore ha la stessa forma
+        JSON, con un codice, un messaggio leggibile e, per gli errori di
+        validazione, il dettaglio per singolo campo. Il client sa sempre come
+        interpretarla e può agganciare i messaggi ai campi del modulo.
+  \item[Nessuna dipendenza inutile.] Il server usa solo la libreria standard:
+        niente Express, niente driver di database, nessun passaggio di build.
+        Il costo è avere un router e un validatore scritti a mano, circa 200
+        righe in tutto; il beneficio è che il server parte con
+        \texttt{node src/index.js} su qualunque macchina con Node 20.
+  \item[Iniezione delle dipendenze.] I servizi non importano il datastore:
+        lo ricevono come parametro. Questo permette ai test di avviare l'intera
+        applicazione su un archivio temporaneo, senza toccare i dati reali.
+  \item[Composition API ovunque.] Ogni componente Vue usa
+        \texttt{<script setup lang="ts">}. La logica ripetuta (caricamento,
+        errore, ricerca con ritardo) vive in composables riutilizzabili, non
+        duplicata nelle viste.
+\end{description}
+
+\section{Struttura delle directory}
+
+\begin{lstlisting}[caption={Albero del progetto, ridotto ai file significativi}]
+vue_app/
+|-- src/                          front end Vue 3
+|   |-- assets/main.css           variabili di stile e regole globali
+|   |-- components/
+|   |   |-- base/                 mattoni generici riutilizzabili
+|   |   |   |-- BaseButton.vue    BaseField.vue    BaseModal.vue
+|   |   |   `-- DataState.vue     StatusBadge.vue  ToastHost.vue
+|   |   `-- gym/                  componenti legati al dominio
+|   |       |-- AppSidebar.vue    StatCard.vue     AttendanceChart.vue
+|   |       `-- MemberForm.vue    ClassForm.vue
+|   |-- composables/              useAsync.ts, useDebouncedRef.ts
+|   |-- router/index.ts           rotte e guardia di autenticazione
+|   |-- services/                 api-client.ts, gym-service.ts
+|   |-- store/                    Pinia: auth.ts, gym.ts, notifications.ts
+|   |-- types/index.ts            tipi di dominio condivisi
+|   |-- utils/format.ts           formattazione di date, importi, iniziali
+|   |-- views/                    una vista per rotta (10 file)
+|   |-- App.vue                   struttura di pagina
+|   `-- main.ts                   punto di ingresso
+|-- server/
+|   |-- src/
+|   |   |-- lib/                  router, http, validate, auth, errors
+|   |   |-- db/                   store.js, seed.js
+|   |   |-- services/             una unità di dominio per file
+|   |   |-- routes/index.js       definizione degli endpoint
+|   |   |-- app.js                pipeline della richiesta
+|   |   `-- index.js              avvio del server HTTP
+|   `-- tests/                    test di integrazione (node:test)
+`-- tests/unit/                   test unitari del front end (Vitest)
+\end{lstlisting}
+
+\chapter{Il server: le fondamenta}
+\label{cap:server-lib}
+
+Questo capitolo copre \texttt{server/src/config.js} e i cinque moduli di
+\texttt{server/src/lib/}: sono il sostituto, scritto a mano, di ciò che
+normalmente fornirebbe un framework.
+
+\section{config.js --- configurazione}
+\label{sec:config}
+
+Ventitre righe che raccolgono in un solo oggetto tutto ciò che l'ambiente può
+cambiare. Nessun altro modulo legge \texttt{process.env}: chi ha bisogno di un
+valore importa \texttt{config}.
+
+\begin{lstlisting}[language=JavaScript,caption={server/src/config.js}]
+const toInt = (value, fallback) => {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+export const config = {
+  port: toInt(process.env.PORT, 4000),
+  jwtSecret: process.env.JWT_SECRET ?? 'dev-only-secret-change-me',
+  jwtTtl: toInt(process.env.JWT_TTL, 60 * 60 * 12),
+  dataFile: resolve(serverRoot, process.env.DATA_FILE ?? './data/db.json'),
+  corsOrigins: (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+    .split(',').map((origin) => origin.trim()).filter(Boolean),
+  isProduction: process.env.NODE_ENV === 'production',
+};
+\end{lstlisting}
+
+Tre dettagli meritano attenzione. Il percorso del file dati è risolto rispetto
+alla radice del server e non alla directory di lavoro corrente, quindi
+\texttt{npm start} funziona da qualunque punto del filesystem. Le origini CORS
+sono una lista separata da virgole, così da poter autorizzare più domini in
+produzione. Il segreto JWT ha un valore predefinito solo per comodità in
+sviluppo: se resta invariato con \texttt{NODE\_ENV=production}, il server lo
+segnala all'avvio (sezione \ref{sec:index}).
+
+\section{lib/errors.js --- errori con stato HTTP}
+\label{sec:errors}
+
+Il problema che risolve: un servizio di dominio deve poter fallire dicendo
+\emph{cosa} è andato storto, senza sapere nulla di HTTP. La soluzione è una
+sottoclasse di \texttt{Error} che trasporta lo stato.
+
+\begin{lstlisting}[language=JavaScript,caption={server/src/lib/errors.js, estratto}]
+export class HttpError extends Error {
+  constructor(status, message, options = {}) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+    this.code = options.code ?? 'error';
+    this.details = options.details;
+  }
+}
+
+export const conflict = (message, details) =>
+  new HttpError(409, message, { code: 'conflict', details });
+
+export const unprocessable = (message, details) =>
+  new HttpError(422, message, { code: 'validation_failed', details });
+\end{lstlisting}
+
+Le funzioni di comodo (\texttt{badRequest}, \texttt{unauthorized},
+\texttt{forbidden}, \texttt{notFound}, \texttt{conflict},
+\texttt{unprocessable}) rendono il codice dei servizi dichiarativo:
+\texttt{throw conflict('Quel corso è al completo')} si legge come la regola
+che esprime. La distinzione tra 409 e 422 è voluta: 422 significa "il corpo
+della richiesta è malformato", 409 significa "il corpo è valido ma lo stato
+del sistema non permette l'operazione".
+
+\section{lib/http.js --- lettura del corpo e risposte}
+\label{sec:http}
+
+Tre responsabilità: leggere il corpo JSON di una richiesta, scrivere una
+risposta JSON, tradurre un errore in risposta.
+
+\begin{lstlisting}[language=JavaScript,caption={Lettura del corpo con limite di dimensione}]
+const MAX_BODY_BYTES = 1024 * 512;
+
+export const readJsonBody = (req) =>
+  new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new HttpError(413, 'Request body is too large', ...));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) { resolve({}); return; }
+      try {
+        const parsed = JSON.parse(raw);
+        resolve(parsed && typeof parsed === 'object' ? parsed : {});
+      } catch {
+        reject(new HttpError(400, 'Request body must be valid JSON', ...));
+      }
+    });
+  });
+\end{lstlisting}
+
+Il limite di 512 KB e la chiamata a \texttt{req.destroy()} evitano che un
+client, per errore o di proposito, faccia crescere la memoria del processo
+inviando un corpo infinito. Un corpo vuoto diventa \texttt{\{\}} invece di
+\texttt{null}: i gestori possono così affidarsi alla validazione invece di
+controllare ogni volta la presenza del corpo.
+
+La classe \texttt{Result} permette a un gestore di scegliere uno stato diverso
+da 200 senza toccare l'oggetto \texttt{response}:
+
+\begin{lstlisting}[language=JavaScript,caption={Risultati con stato esplicito}]
+export class Result {
+  constructor(status, body) { this.status = status; this.body = body; }
+}
+
+export const ok = (body) => new Result(200, body);
+export const created = (body) => new Result(201, body);
+export const noContent = () => new Result(204, null);
+\end{lstlisting}
+
+Infine \texttt{sendError} è l'unico punto in cui un errore diventa una
+risposta. Se è un \texttt{HttpError} viene rispettato lo stato che porta con
+sé; qualsiasi altra eccezione diventa un 500 generico e viene registrata nel
+log del server. Il messaggio interno non arriva mai al client: un errore
+inatteso non deve rivelare percorsi di file o dettagli dell'implementazione.
+
+\begin{lstlisting}[language=JavaScript,caption={Traduzione di un errore in risposta}]
+export const sendError = (res, error) => {
+  if (error instanceof HttpError) {
+    sendJson(res, error.status, {
+      error: { code: error.code, message: error.message, details: error.details },
+    });
+    return;
+  }
+  console.error('[api] unhandled error', error);
+  sendJson(res, 500, {
+    error: { code: 'internal_error', message: 'Something went wrong on our side' },
+  });
+};
+\end{lstlisting}
+
+\section{lib/router.js --- instradamento}
+\label{sec:router}
+
+Ottantuno righe che sostituiscono il router di Express. Un percorso viene
+compilato una sola volta, alla registrazione, in una lista di segmenti:
+
+\begin{lstlisting}[language=JavaScript,caption={Compilazione di un percorso}]
+const compile = (pattern) =>
+  pattern.split('/').filter(Boolean).map((segment) =>
+    segment.startsWith(':')
+      ? { type: 'param', name: segment.slice(1) }
+      : { type: 'static', value: segment });
+\end{lstlisting}
+
+Il confronto scarta subito le rotte con un numero di segmenti diverso, poi
+verifica i segmenti statici e raccoglie i parametri:
+
+\begin{lstlisting}[language=JavaScript,caption={Ricerca della rotta, con distinzione 404 / 405}]
+match(method, pathname) {
+  const parts = splitPath(pathname);
+  let pathMatched = false;
+
+  for (const route of this.routes) {
+    if (route.segments.length !== parts.length) continue;
+
+    const params = {};
+    const matches = route.segments.every((segment, index) => {
+      if (segment.type === 'static') return segment.value === parts[index];
+      params[segment.name] = decodeURIComponent(parts[index]);
+      return true;
+    });
+
+    if (!matches) continue;
+    pathMatched = true;
+    if (route.method === method.toUpperCase()) return { handlers: route.handlers, params };
+  }
+
+  return pathMatched ? { handlers: null, params: {}, methodMismatch: true } : null;
+}
+\end{lstlisting}
+
+La variabile \texttt{pathMatched} è la ragione per cui il server risponde
+\texttt{405 Method Not Allowed} quando il percorso esiste ma il metodo è
+sbagliato, e \texttt{404} quando il percorso non esiste affatto. È una
+distinzione che aiuta chi integra l'API: dice "l'endpoint c'è, hai usato il
+verbo sbagliato".
+
+La ricerca è lineare sul numero di rotte. Con una quarantina di endpoint il
+costo è irrilevante; con migliaia di rotte servirebbe un albero di prefissi.
+
+\section{lib/validate.js --- validazione dichiarativa}
+\label{sec:validate}
+
+È il modulo che determina la qualità dei messaggi d'errore mostrati
+all'utente. Uno schema descrive i campi ammessi; la funzione
+\texttt{validate} restituisce un oggetto ripulito contenente \emph{solo} quei
+campi, oppure solleva un errore 422 che elenca tutti i problemi trovati.
+
+\begin{lstlisting}[language=JavaScript,caption={Esempio di schema, da members-service.js}]
+const schema = {
+  firstName: { type: 'string', required: true, min: 1, max: 60 },
+  lastName:  { type: 'string', required: true, min: 1, max: 60 },
+  email:     { type: 'string', required: true, max: 120, pattern: EMAIL_PATTERN },
+  phone:     { type: 'string', max: 30 },
+  status:    { type: 'enum', values: MEMBER_STATUSES, default: 'active' },
+  planId:    { type: 'string', max: 60 },
+  joinedAt:  { type: 'date' },
+  notes:     { type: 'string', max: 2000 },
+};
+\end{lstlisting}
+
+Tre caratteristiche importanti:
+
+\begin{enumerate}
+  \item \textbf{Lista bianca.} Il risultato contiene solo i campi presenti
+        nello schema. Un client che inviasse \texttt{\{ role: 'admin' \}} nel
+        corpo di una modifica non otterrebbe nulla: il campo viene scartato
+        prima di arrivare al datastore. È la difesa contro il \emph{mass
+        assignment}.
+  \item \textbf{Raccolta di tutti gli errori.} Il ciclo non si ferma al primo
+        campo invalido: costruisce una mappa \texttt{campo -> messaggio} e la
+        solleva insieme. L'utente corregge il modulo in un passaggio solo.
+  \item \textbf{Modalità parziale.} Le richieste \texttt{PATCH} passano
+        \texttt{\{ partial: true \}}: i campi assenti vengono ignorati invece
+        di far scattare il vincolo \texttt{required}. Un campo presente ma
+        vuoto resta però un errore, perché significa "cancellami questo dato
+        obbligatorio".
+\end{enumerate}
+
+\begin{lstlisting}[language=JavaScript,caption={Il nucleo di validate()}]
+export const validate = (input, schema, options = {}) => {
+  const { partial = false } = options;
+  const errors = {};
+  const result = {};
+
+  for (const [field, rule] of Object.entries(schema)) {
+    const value = input?.[field];
+
+    if (isBlank(value)) {
+      if (partial && !(field in (input ?? {}))) continue;
+      if (rule.required && !partial) { errors[field] = 'is required'; continue; }
+      if (rule.required && partial)  { errors[field] = 'cannot be empty'; continue; }
+      if (rule.default !== undefined) result[field] = rule.default;
+      continue;
+    }
+
+    const coerced = coerce(field, rule, value, errors);
+    if (coerced !== undefined) result[field] = coerced;
+  }
+
+  if (Object.keys(errors).length > 0) {
+    throw unprocessable('Some fields need your attention', errors);
+  }
+  return result;
+};
+\end{lstlisting}
+
+La funzione \texttt{coerce} non si limita a controllare: converte. Le stringhe
+vengono ripulite dagli spazi ai bordi, i numeri passati come testo diventano
+numeri, le date diventano stringhe ISO normalizzate. Così il datastore riceve
+sempre dati nella stessa forma, indipendentemente da come il client li ha
+inviati.
+
+\section{lib/auth.js --- password e token}
+\label{sec:auth-lib}
+
+Implementa, sopra \texttt{node:crypto}, le due primitive di sicurezza del
+sistema: hashing delle password con scrypt e token JWT firmati in HS256.
+
+\subsection{Password}
+
+\begin{lstlisting}[language=JavaScript,caption={Hash e verifica di una password}]
+export const hashPassword = (password) => {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, SCRYPT_KEYLEN).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+};
+
+export const verifyPassword = (password, stored) => {
+  const [scheme, salt, derived] = String(stored ?? '').split('$');
+  if (scheme !== 'scrypt' || !salt || !derived) return false;
+  const candidate = scryptSync(password, salt, SCRYPT_KEYLEN);
+  const expected = Buffer.from(derived, 'hex');
+  if (candidate.length !== expected.length) return false;
+  return timingSafeEqual(candidate, expected);
+};
+\end{lstlisting}
+
+Scrypt è una funzione deliberatamente costosa in tempo e memoria: rende
+impraticabile provare miliardi di password su un archivio rubato. Il sale
+casuale per ogni utente impedisce che due password identiche producano lo
+stesso hash e vanifica le tabelle precalcolate. Il formato
+\texttt{scrypt\$sale\$chiave} incorpora lo schema, così un domani si può
+migrare ad un algoritmo diverso riconoscendo il prefisso.
+
+Il confronto usa \texttt{timingSafeEqual} e non \texttt{===}: il confronto
+ingenuo termina al primo byte diverso, e la differenza di tempo, misurata su
+molte richieste, rivela informazioni sul valore atteso.
+
+\subsection{Token JWT}
+
+\begin{lstlisting}[language=JavaScript,caption={Emissione di un token}]
+export const signToken = (payload, secret, ttlSeconds) => {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = base64url(JSON.stringify({
+    ...payload, iat: issuedAt, exp: issuedAt + ttlSeconds,
+  }));
+  const data = `${header}.${body}`;
+  return `${data}.${sign(data, secret)}`;
+};
+\end{lstlisting}
+
+La verifica ricalcola la firma sui primi due segmenti e la confronta, di nuovo
+in tempo costante, con quella ricevuta; solo dopo decodifica il payload e
+controlla la scadenza.
+
+\begin{lstlisting}[language=JavaScript,caption={Verifica di un token}]
+export const verifyToken = (token, secret) => {
+  const [header, body, signature] = String(token ?? '').split('.');
+  if (!header || !body || !signature) throw unauthorized('Malformed access token');
+
+  const expected = sign(`${header}.${body}`, secret);
+  const given = Buffer.from(signature);
+  const want = Buffer.from(expected);
+  if (given.length !== want.length || !timingSafeEqual(given, want)) {
+    throw unauthorized('Invalid access token');
+  }
+
+  let payload;
+  try { payload = JSON.parse(fromBase64url(body)); }
+  catch { throw unauthorized('Malformed access token'); }
+
+  if (typeof payload.exp === 'number' && payload.exp < Math.floor(Date.now() / 1000)) {
+    throw unauthorized('Your session has expired, please sign in again');
+  }
+  return payload;
+};
+\end{lstlisting}
+
+Due punti che spesso vengono sbagliati e che qui sono gestiti: l'algoritmo non
+viene letto dall'intestazione del token (l'attacco \texttt{alg: none} non ha
+presa, perché la firma è sempre ricalcolata in HS256), e la firma è
+controllata \emph{prima} di interpretare il payload, quindi non si prendono
+decisioni su dati non ancora autenticati.
+
+\section{db/store.js --- persistenza}
+\label{sec:store}
+
+Il datastore è un unico file JSON tenuto interamente in memoria. La scelta è
+motivata: elimina l'installazione di un database, rende i test istantanei e
+mantiene il codice dei servizi indipendente dalla tecnologia di archiviazione.
+
+\begin{lstlisting}[language=JavaScript,caption={Scrittura atomica}]
+const persist = () => {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  renameSync(tmp, file);
+};
+\end{lstlisting}
+
+La scrittura avviene su un file temporaneo seguita da \texttt{rename}, che sui
+filesystem POSIX è un'operazione atomica. Se il processo muore a metà
+scrittura, il file originale resta intatto: non esiste uno stato in cui
+\texttt{db.json} è un JSON troncato.
+
+Il caricamento è tollerante: se il file non esiste viene creato dai dati di
+esempio; se esiste ma è illeggibile, l'errore viene registrato e si riparte
+dal seme invece di terminare il processo.
+
+\begin{lstlisting}[language=JavaScript,caption={API di una collezione}]
+const collection = (name) => {
+  const rows = () => data[name];
+  return {
+    all:    () => [...rows()],
+    where:  (predicate) => rows().filter(predicate),
+    find:   (predicate) => rows().find(predicate) ?? null,
+    byId:   (id) => rows().find((row) => row.id === id) ?? null,
+    count:  (predicate) => (predicate ? rows().filter(predicate).length : rows().length),
+    insert: (doc) => { /* id + createdAt/updatedAt, poi persist() */ },
+    update: (id, patch) => { /* merge + updatedAt, poi persist() */ },
+    remove: (id) => { /* splice, poi persist() */ },
+    removeWhere: (predicate) => { /* filtro, poi persist() se qualcosa è cambiato */ },
+  };
+};
+\end{lstlisting}
+
+Alcune scelte precise: \texttt{all()} e \texttt{byId()} restituiscono copie
+superficiali, così un chiamante distratto non può modificare l'archivio
+scrivendo su un oggetto restituito; \texttt{insert} genera l'identificativo con
+\texttt{crypto.randomUUID()} e aggiunge \texttt{createdAt} e
+\texttt{updatedAt}; \texttt{update} reimposta sempre l'\texttt{id} originale,
+così un \texttt{patch} malevolo non può cambiarlo.
+
+Il limite è esplicito: l'intero archivio sta in memoria e ogni scrittura
+riserializza tutto. Va benissimo per una palestra (migliaia di record), non per
+centinaia di migliaia. La sostituzione è però circoscritta: i servizi usano
+solo i nove metodi elencati sopra, quindi passare a SQLite o PostgreSQL
+significa riscrivere questo file e nient'altro.
+
+\section{db/seed.js --- dati dimostrativi}
+\label{sec:seed}
+
+Genera un archivio coerente e realistico: 4 abbonamenti, 3 istruttori, 7 soci
+con stati diversi (attivi, sospeso, scaduto), 6 corsi distribuiti nella
+settimana, 6 prenotazioni e 7 ingressi negli ultimi giorni, più i due utenti
+\texttt{admin@gym.test} e \texttt{staff@gym.test}.
+
+Le date sono relative al momento dell'esecuzione, non fisse:
+
+\begin{lstlisting}[language=JavaScript,caption={Date relative al giorno di avvio}]
+const dayOffset = (days, hour, minute = 0) => {
+  const date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  date.setDate(date.getDate() + days);
+  return date.toISOString();
+};
+\end{lstlisting}
+
+È il dettaglio che rende utile il seme: i corsi sono sempre "nei prossimi
+giorni" e gli ingressi sempre "nell'ultima settimana", quindi il cruscotto
+mostra dati sensati a qualunque data si avvii il progetto, anche a mesi di
+distanza. Le password degli utenti di esempio passano dallo stesso
+\texttt{hashPassword} usato in produzione: non esiste una scorciatoia di
+autenticazione riservata allo sviluppo.
+
+Il file è anche eseguibile direttamente (\texttt{npm run seed}) grazie al
+controllo finale su \texttt{import.meta.url}, che distingue l'importazione come
+modulo dall'esecuzione come script.
+
+\chapter{Il server: i servizi di dominio}
+\label{cap:server-services}
+
+Ogni file in \texttt{server/src/services/} espone una funzione fabbrica che
+riceve il datastore e restituisce l'insieme di operazioni di quel dominio.
+\texttt{services/index.js} le compone:
+
+\begin{lstlisting}[language=JavaScript,caption={server/src/services/index.js}]
+export const createServices = (store, options) => ({
+  auth:     createAuthService(store, options),
+  members:  createMembersService(store),
+  plans:    createPlansService(store),
+  trainers: createTrainersService(store),
+  classes:  createClassesService(store),
+  bookings: createBookingsService(store),
+  checkins: createCheckinsService(store),
+  stats:    createStatsService(store),
+});
+\end{lstlisting}
+
+Nessun servizio importa il datastore da un modulo globale. È la ragione per
+cui i test possono avviare l'applicazione completa su un archivio temporaneo
+creato con \texttt{mkdtemp}, in parallelo e senza interferenze.
+
+\section{auth-service.js --- accesso}
+\label{sec:auth-service}
+
+\begin{lstlisting}[language=JavaScript,caption={Login}]
+login({ email, password }) {
+  const user = users.find((candidate) =>
+    candidate.email.toLowerCase() === String(email ?? '').trim().toLowerCase());
+
+  // Stesso messaggio in entrambi i casi: l'endpoint non deve rivelare
+  // quali indirizzi sono registrati.
+  if (!user || !verifyPassword(String(password ?? ''), user.passwordHash)) {
+    throw unauthorized('Email or password is incorrect');
+  }
+
+  return {
+    token: signToken({ sub: user.id, role: user.role }, jwtSecret, jwtTtl),
+    expiresIn: jwtTtl,
+    user: publicUser(user),
+  };
+}
+\end{lstlisting}
+
+Due accorgimenti. Il messaggio d'errore è identico per utente inesistente e
+password sbagliata: altrimenti l'endpoint diventerebbe un oracolo per scoprire
+quali email sono iscritte. La funzione \texttt{publicUser} filtra l'utente
+prima di restituirlo, così \texttt{passwordHash} non può finire in una
+risposta per distrazione; un test lo verifica esplicitamente.
+
+Il token contiene solo \texttt{sub} (identificativo utente) e \texttt{role}.
+Il ruolo è comunque riletto dall'archivio a ogni richiesta da
+\texttt{userFromToken}: se un account viene cancellato o declassato, il token
+già emesso perde effetto immediatamente.
+
+\section{members-service.js --- soci}
+\label{sec:members-service}
+
+Il servizio più usato. Espone \texttt{list}, \texttt{get}, \texttt{create},
+\texttt{update} e \texttt{remove}.
+
+\subsection{Elenco, ricerca e paginazione}
+
+\begin{lstlisting}[language=JavaScript,caption={Filtri combinati e paginazione}]
+list({ q = '', status = '', planId = '', page = 1, pageSize = 25 } = {}) {
+  const needle = q.trim().toLowerCase();
+  const filtered = members
+    .where((member) => {
+      if (status && member.status !== status) return false;
+      if (planId && member.planId !== planId) return false;
+      if (!needle) return true;
+      return [member.firstName, member.lastName, member.email, member.phone]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(needle));
+    })
+    .sort((a, b) => a.lastName.localeCompare(b.lastName));
+
+  const start = (page - 1) * pageSize;
+  return {
+    items: filtered.slice(start, start + pageSize).map(decorate),
+    total: filtered.length, page, pageSize,
+  };
+}
+\end{lstlisting}
+
+La ricerca è insensibile alle maiuscole e copre nome, cognome, email e
+telefono: al banco si cerca con quello che il socio dice per primo.
+L'ordinamento usa \texttt{localeCompare}, corretto per i caratteri accentati.
+Il campo \texttt{total} è il conteggio \emph{dopo} i filtri e prima della
+paginazione: è ciò che serve al client per calcolare il numero di pagine.
+
+\subsection{Arricchimento dei dati}
+
+\begin{lstlisting}[language=JavaScript,caption={decorate(): dati pronti per l'interfaccia}]
+const decorate = (member) => ({
+  ...member,
+  fullName: `${member.firstName} ${member.lastName}`,
+  plan: member.planId ? plans.byId(member.planId) : null,
+});
+\end{lstlisting}
+
+L'abbonamento viene incorporato nella risposta. Così la tabella dei soci si
+disegna con una sola richiesta HTTP invece di N+1, e il front end non deve
+incrociare due elenchi.
+
+\subsection{Regole e integrità}
+
+\begin{lstlisting}[language=JavaScript,caption={Vincoli su email e abbonamento}]
+const assertEmailIsFree = (email, exceptId) => {
+  const taken = members.find((member) =>
+    member.email.toLowerCase() === email.toLowerCase() && member.id !== exceptId);
+  if (taken) throw conflict('Another member already uses that email address');
+};
+
+const assertPlanExists = (planId) => {
+  if (!planId) return;
+  if (!plans.byId(planId)) throw notFound('That membership plan no longer exists');
+};
+\end{lstlisting}
+
+Il parametro \texttt{exceptId} serve in modifica: un socio che salva la propria
+scheda senza cambiare email non deve scontrarsi con se stesso.
+
+La cancellazione è a cascata, ed è una decisione consapevole:
+
+\begin{lstlisting}[language=JavaScript,caption={Cancellazione a cascata}]
+remove(id) {
+  getRaw(id);
+  bookings.removeWhere((booking) => booking.memberId === id);
+  checkins.removeWhere((checkin) => checkin.memberId === id);
+  members.remove(id);
+}
+\end{lstlisting}
+
+Senza la cascata resterebbero prenotazioni e ingressi orfani, che
+falserebbero i conteggi di capienza e le statistiche. L'alternativa --- una
+cancellazione logica che conserva lo storico --- sarebbe preferibile in un
+contesto reale con obblighi contabili, ed è annotata tra gli sviluppi futuri.
+
+\section{plans-service.js e trainers-service.js}
+\label{sec:plans-trainers}
+
+Condividono la stessa struttura e lo stesso principio: proteggere l'integrità
+referenziale rifiutando cancellazioni che lascerebbero dati incoerenti.
+
+\begin{lstlisting}[language=JavaScript,caption={Un abbonamento in uso non si cancella}]
+remove(id) {
+  getRaw(id);
+  const inUse = members.count((member) => member.planId === id);
+  if (inUse > 0) {
+    throw conflict(
+      `${inUse} member${inUse === 1 ? '' : 's'} still use this plan. ` +
+      `Move them to another plan first.`);
+  }
+  plans.remove(id);
+}
+\end{lstlisting}
+
+Il messaggio non dice solo "non si può": dice quanti soci bloccano
+l'operazione e quale è il passo successivo. Vale lo stesso per gli istruttori,
+che non possono essere rimossi finché tengono corsi.
+
+Entrambi i servizi arricchiscono le risposte con un conteggio
+(\texttt{memberCount}, \texttt{classCount}) che l'interfaccia mostra sulle
+schede. L'elenco degli abbonamenti è ordinato per prezzo crescente: è l'ordine
+con cui si presenta un listino.
+
+\section{classes-service.js --- corsi}
+\label{sec:classes-service}
+
+\subsection{Campi derivati}
+
+\begin{lstlisting}[language=JavaScript,caption={Calcolo di orario di fine e posti liberi}]
+const bookedCount = (classId) =>
+  bookings.count((b) => b.classId === classId && b.status !== 'cancelled');
+
+const decorate = (session) => {
+  const trainer = trainers.byId(session.trainerId);
+  const booked = bookedCount(session.id);
+  return {
+    ...session,
+    endsAt: new Date(new Date(session.startsAt).getTime()
+              + session.durationMinutes * 60_000).toISOString(),
+    trainer: trainer ? { id: trainer.id, fullName: ... } : null,
+    bookedCount: booked,
+    spotsLeft: Math.max(session.capacity - booked, 0),
+    isFull: booked >= session.capacity,
+  };
+};
+\end{lstlisting}
+
+L'orario di fine non è memorizzato ma calcolato da inizio e durata: un solo
+dato da aggiornare, nessuna possibilità che i due valori divergano. Allo
+stesso modo i posti occupati sono contati dalle prenotazioni non annullate,
+non tenuti in un contatore: un contatore separato prima o poi si disallinea.
+
+\subsection{Due regole non ovvie}
+
+\begin{lstlisting}[language=JavaScript,caption={Capienza e annullamento}]
+if (data.capacity !== undefined) {
+  const booked = bookedCount(id);
+  if (data.capacity < booked) {
+    throw conflict(`${booked} people are already booked, capacity cannot drop below that.`);
+  }
+}
+
+if (data.status === 'cancelled' && session.status !== 'cancelled') {
+  for (const booking of bookings.where((b) => b.classId === id && b.status === 'booked')) {
+    bookings.update(booking.id, { status: 'cancelled', cancelledAt: new Date().toISOString() });
+  }
+}
+\end{lstlisting}
+
+La prima regola impedisce di creare uno stato impossibile (dodici iscritti in
+una sala da otto). La seconda è la traduzione di una regola organizzativa:
+annullare un corso deve liberare tutti gli iscritti, altrimenti restano
+prenotazioni verso un corso che non esiste più. La condizione
+\texttt{session.status !== 'cancelled'} rende l'operazione idempotente: un
+secondo annullamento non tocca nulla, in particolare non riporta a
+"annullate" prenotazioni nel frattempo gestite diversamente.
+
+\section{bookings-service.js --- prenotazioni}
+\label{sec:bookings-service}
+
+È il cuore delle regole di dominio. La creazione di una prenotazione attraversa
+sei controlli, in ordine dal più generale al più specifico:
+
+\begin{lstlisting}[language=JavaScript,caption={I sei controlli di una prenotazione}]
+create({ classId, memberId }) {
+  if (!classId || !memberId) throw badRequest('classId and memberId are both required');
+
+  const session = classes.byId(classId);
+  if (!session) throw notFound('Class not found');
+  const member = members.byId(memberId);
+  if (!member) throw notFound('Member not found');
+
+  // 1. il corso accetta iscrizioni
+  if (session.status !== 'scheduled') throw conflict('That class is not open for bookings');
+
+  // 2. il corso non è già iniziato
+  if (new Date(session.startsAt).getTime() < Date.now()) {
+    throw conflict('That class has already started');
+  }
+
+  // 3. l'abbonamento è attivo
+  if (member.status !== 'active') {
+    throw conflict(`${member.firstName}'s membership is ${member.status}, so they cannot book`);
+  }
+
+  // 4. niente doppioni
+  const existing = bookings.find((b) =>
+    b.classId === classId && b.memberId === memberId && b.status !== 'cancelled');
+  if (existing) throw conflict('That member is already booked onto this class');
+
+  // 5. c'è ancora posto
+  const booked = bookings.count((b) => b.classId === classId && b.status !== 'cancelled');
+  if (booked >= session.capacity) throw conflict('That class is fully booked');
+
+  return decorate(bookings.insert({
+    classId, memberId, status: 'booked', bookedAt: new Date().toISOString(),
+  }));
+}
+\end{lstlisting}
+
+L'ordine non è casuale: prima esistenza delle entità, poi stato del corso,
+poi stato del socio, infine i vincoli che dipendono dall'insieme delle
+prenotazioni. Il messaggio che l'utente riceve è così sempre il più
+specifico possibile.
+
+Il controllo dei doppioni e quello della capienza ignorano entrambi le
+prenotazioni annullate. È la scelta che rende il sistema coerente: annullare
+libera davvero un posto e permette al socio di riprenotarsi.
+
+\subsection{Annullare invece di cancellare}
+
+\begin{lstlisting}[language=JavaScript,caption={DELETE /api/bookings/:id non cancella}]
+cancel(id) {
+  const booking = getRaw(id);
+  if (booking.status === 'cancelled') return decorate(booking);
+  return decorate(bookings.update(id, {
+    status: 'cancelled', cancelledAt: new Date().toISOString(),
+  }));
+}
+\end{lstlisting}
+
+La richiesta \texttt{DELETE} cambia lo stato invece di rimuovere il record.
+Resta così la traccia storica ("Marco aveva prenotato e ha disdetto due ore
+prima"), che è esattamente il dato che serve a una palestra per gestire le
+disdette dell'ultimo minuto. La funzione è idempotente: annullare due volte
+non è un errore.
+
+Gli stati possibili di una prenotazione sono quattro: \texttt{booked},
+\texttt{attended}, \texttt{no-show}, \texttt{cancelled}. I primi tre
+raccontano cosa è successo alla lezione, l'ultimo cosa è successo prima.
+
+\section{checkins-service.js --- ingressi}
+\label{sec:checkins-service}
+
+\begin{lstlisting}[language=JavaScript,caption={Registrazione di un ingresso}]
+create({ memberId, source = 'front-desk' }) {
+  const member = members.byId(memberId);
+  if (!member) throw notFound('Member not found');
+  if (member.status !== 'active') {
+    throw conflict(`${member.firstName}'s membership is ${member.status}. Check the front desk.`);
+  }
+
+  // Doppia lettura del badge: restituisce l'ingresso già registrato.
+  const fiveMinutesAgo = Date.now() - 5 * 60_000;
+  const recent = checkins.find((c) =>
+    c.memberId === memberId && new Date(c.checkedInAt).getTime() > fiveMinutesAgo);
+  if (recent) return decorate(recent);
+
+  return decorate(checkins.insert({
+    memberId, checkedInAt: new Date().toISOString(), source,
+  }));
+}
+\end{lstlisting}
+
+La finestra di cinque minuti nasce da un problema concreto: al tornello capita
+di passare il badge due volte. Senza deduplica le statistiche di frequenza
+sarebbero gonfiate. La seconda chiamata non è un errore e non crea un nuovo
+record: restituisce quello esistente, quindi il client vede comunque un esito
+positivo e l'operazione è idempotente.
+
+Il blocco per abbonamenti non attivi è il punto in cui il software fa
+rispettare il contratto commerciale, con un messaggio che indirizza il socio
+alla reception invece di limitarsi a negare l'accesso.
+
+\section{stats-service.js --- aggregazioni del cruscotto}
+\label{sec:stats-service}
+
+Un'unica operazione, \texttt{overview()}, che calcola tutti i numeri della home
+in una sola passata.
+
+\begin{lstlisting}[language=JavaScript,caption={Ricavo mensile ricorrente}]
+const monthlyRevenueCents = activeMembers.reduce((total, member) => {
+  const plan = plans.byId(member.planId);
+  if (!plan || plan.durationDays < 7) return total;
+  return total + Math.round((plan.priceCents / plan.durationDays) * 30);
+}, 0);
+\end{lstlisting}
+
+Il calcolo normalizza abbonamenti di durata diversa su una base di trenta
+giorni, così che un annuale e un mensile siano confrontabili. La condizione
+\texttt{durationDays < 7} esclude gli ingressi giornalieri: non sono ricavo
+\emph{ricorrente}, e includerli gonfierebbe l'indicatore. Un test verifica
+proprio questo: aggiungere un socio con abbonamento giornaliero non deve
+cambiare il valore.
+
+\begin{lstlisting}[language=JavaScript,caption={Serie delle presenze a sette giorni}]
+const attendanceTrend = Array.from({ length: 7 }, (_, index) => {
+  const date = new Date(today.getTime() - (6 - index) * 24 * 60 * 60_000);
+  const key = dayKey(date);
+  return {
+    date: key,
+    count: checkins.count((c) => dayKey(new Date(c.checkedInAt)) === key),
+  };
+});
+\end{lstlisting}
+
+La serie viene costruita dai giorni, non dai dati: i giorni senza ingressi
+compaiono con valore zero. Se si raggruppassero i soli record esistenti, il
+grafico salterebbe i giorni di chiusura e mentirebbe sull'andamento.
+
+La saturazione dei corsi è calcolata sui posti, non sui corsi: somma le
+capienze e le prenotazioni dei corsi dei prossimi sette giorni e ne fa il
+rapporto. Così un corso da quaranta posti pesa più di uno da otto, che è il
+comportamento corretto per una misura di riempimento.
+
+\chapter{Il server: instradamento e avvio}
+\label{cap:server-routes}
+
+\section{routes/index.js --- endpoint e guardie}
+\label{sec:routes}
+
+Un gestore di rotta è una funzione che riceve un contesto e restituisce dati.
+Un \emph{middleware} è una funzione con la stessa firma che restituisce
+\texttt{undefined} per cedere il passo al gestore successivo. Su questa regola
+si reggono le due guardie del sistema:
+
+\begin{lstlisting}[language=JavaScript,caption={Autenticazione e controllo del ruolo}]
+const requireAuth = (services) => (ctx) => {
+  const header = ctx.req.headers.authorization ?? '';
+  const [scheme, token] = header.split(' ');
+  if (scheme !== 'Bearer' || !token) throw unauthorized('Missing bearer token');
+  ctx.user = services.auth.userFromToken(token);
+};
+
+const requireRole = (...roles) => (ctx) => {
+  if (!ctx.user || !roles.includes(ctx.user.role)) {
+    throw unauthorized('Your role cannot perform this action');
+  }
+};
+\end{lstlisting}
+
+La registrazione di una rotta diventa allora una riga che si legge come una
+frase: percorso, guardie, operazione.
+
+\begin{lstlisting}[language=JavaScript,caption={Esempi di registrazione}]
+router.get('/api/members', auth, (ctx) =>
+  services.members.list({
+    q: ctx.query.q ?? '',
+    status: ctx.query.status ?? '',
+    planId: ctx.query.planId ?? '',
+    page: int(ctx.query.page, 1),
+    pageSize: Math.min(int(ctx.query.pageSize, 25), 100),
+  }));
+
+router.post('/api/members', auth, (ctx) => created(services.members.create(ctx.body)));
+
+router.delete('/api/members/:id', auth, adminOnly, (ctx) => {
+  services.members.remove(ctx.params.id);
+  return noContent();
+});
+\end{lstlisting}
+
+Il tetto di 100 su \texttt{pageSize} è una protezione: senza, un client
+potrebbe chiedere un milione di record e costringere il server a serializzare
+l'intero archivio. Lo stesso vale per il limite di 500 sugli ingressi.
+
+Le rotte distruttive (cancellazione di soci, corsi, ingressi) e
+l'amministrazione di listino e istruttori richiedono il ruolo \texttt{admin};
+tutto il resto è accessibile anche allo \texttt{staff} di reception, che deve
+poter iscrivere soci, prenotare corsi e registrare ingressi. Un test verifica
+che un token \texttt{staff} riceva un rifiuto su una cancellazione.
+
+\section{app.js --- la pipeline della richiesta}
+\label{sec:app}
+
+Costruisce il gestore HTTP. È separato da \texttt{index.js} proprio perché i
+test possano montare l'applicazione su una porta effimera senza toccare
+l'archivio reale.
+
+\begin{lstlisting}[language=JavaScript,caption={Il ciclo di vita di una richiesta}]
+return async (req, res) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  applyCors(req, res);
+
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  try {
+    const match = router.match(req.method ?? 'GET', url.pathname);
+    if (!match) throw new HttpError(404, `No route for ${req.method} ${url.pathname}`, ...);
+    if (match.methodMismatch) throw new HttpError(405, ...);
+
+    const ctx = {
+      req, res,
+      params: match.params,
+      query: Object.fromEntries(url.searchParams.entries()),
+      body: METHODS_WITH_BODY.has(req.method ?? '') ? await readJsonBody(req) : {},
+      user: null,
+    };
+
+    let outcome;
+    for (const handler of match.handlers) {
+      outcome = await handler(ctx);
+      if (outcome !== undefined) break;   // i middleware restituiscono undefined
+    }
+
+    if (res.writableEnded) return;
+    if (outcome instanceof Result) sendJson(res, outcome.status, outcome.body);
+    else sendJson(res, 200, outcome ?? null);
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+\end{lstlisting}
+
+La catena dei gestori sostituisce il \texttt{next()} di Express con una regola
+più semplice: il primo valore diverso da \texttt{undefined} è la risposta.
+Non esistono callback dimenticate che lascino una richiesta appesa.
+
+Il blocco \texttt{try/catch} avvolge tutto: qualunque eccezione sollevata da
+una guardia, da una validazione o da una regola di dominio diventa
+automaticamente una risposta JSON ben formata. Nessun gestore contiene codice
+di gestione degli errori.
+
+Il CORS riflette l'origine solo se compresa nella lista configurata, invece di
+rispondere con un permissivo \texttt{*}; l'intestazione \texttt{Vary: Origin}
+evita che una cache intermedia serva la risposta a un'origine diversa.
+
+\section{index.js --- avvio e spegnimento}
+\label{sec:index}
+
+\begin{lstlisting}[language=JavaScript,caption={server/src/index.js}]
+const store = createStore({ file: config.dataFile, seed: seedData });
+const services = createServices(store, { jwtSecret: config.jwtSecret, jwtTtl: config.jwtTtl });
+const server = createServer(createApp({ services, corsOrigins: config.corsOrigins }));
+
+if (config.isProduction && config.jwtSecret === 'dev-only-secret-change-me') {
+  console.warn('[api] JWT_SECRET is still the development default -- set a real secret.');
+}
+
+server.listen(config.port, () => { ... });
+
+const shutdown = (signal) => () => {
+  console.log(`\n[api] ${signal} received, closing server`);
+  server.close(() => process.exit(0));
+};
+
+process.on('SIGINT', shutdown('SIGINT'));
+process.on('SIGTERM', shutdown('SIGTERM'));
+\end{lstlisting}
+
+Ventisette righe che fanno tre cose: comporre le dipendenze concrete, avvisare
+se il segreto di sviluppo è rimasto in produzione, e chiudere il server in
+modo ordinato quando arriva un segnale di terminazione --- importante sotto
+Docker o systemd, dove \texttt{SIGTERM} è il modo normale di fermare un
+processo.
+
+\chapter{Riferimento dell'API}
+\label{cap:api}
+
+Tutti gli endpoint richiedono l'intestazione
+\texttt{Authorization: Bearer <token>}, tranne \texttt{POST /api/auth/login} e
+\texttt{GET /api/health}. Le righe contrassegnate con \textbf{admin} rifiutano
+i token con ruolo \texttt{staff}.
+
+\section{Autenticazione e stato del servizio}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7.2cm}}
+\toprule
+\textbf{Metodo} & \textbf{Percorso} & \textbf{Descrizione} \\
+\midrule
+GET  & /api/health         & Verifica di vita, senza autenticazione \\
+POST & /api/auth/login     & Corpo \texttt{\{email, password\}}, risposta \texttt{\{token, expiresIn, user\}} \\
+GET  & /api/auth/me        & Utente corrente, ricavato dal token \\
+GET  & /api/stats/overview & Aggregazioni del cruscotto \\
+\bottomrule
+\end{tabular}
+\caption{Endpoint di sessione e cruscotto}
+\end{table}
+
+\section{Soci}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7.2cm}}
+\toprule
+\textbf{Metodo} & \textbf{Percorso} & \textbf{Descrizione} \\
+\midrule
+GET    & /api/members     & Parametri \texttt{q, status, planId, page, pageSize}; risposta paginata \\
+GET    & /api/members/:id & Scheda con prenotazioni, ingressi e statistiche \\
+POST   & /api/members     & Creazione \\
+PATCH  & /api/members/:id & Modifica parziale \\
+DELETE & /api/members/:id & \textbf{admin}; rimuove a cascata prenotazioni e ingressi \\
+\bottomrule
+\end{tabular}
+\caption{Endpoint dei soci}
+\end{table}
+
+\section{Abbonamenti e istruttori}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7.2cm}}
+\toprule
+\textbf{Metodo} & \textbf{Percorso} & \textbf{Descrizione} \\
+\midrule
+GET    & /api/plans        & Parametro \texttt{activeOnly}; ordinati per prezzo \\
+POST   & /api/plans        & \textbf{admin} \\
+PATCH  & /api/plans/:id    & \textbf{admin} \\
+DELETE & /api/plans/:id    & \textbf{admin}; rifiutato se ci sono soci associati \\
+GET    & /api/trainers     & Parametro \texttt{activeOnly} \\
+POST   & /api/trainers     & \textbf{admin} \\
+PATCH  & /api/trainers/:id & \textbf{admin} \\
+DELETE & /api/trainers/:id & \textbf{admin}; rifiutato se tiene ancora corsi \\
+\bottomrule
+\end{tabular}
+\caption{Endpoint di listino e istruttori}
+\end{table}
+
+\section{Corsi, prenotazioni e ingressi}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7.2cm}}
+\toprule
+\textbf{Metodo} & \textbf{Percorso} & \textbf{Descrizione} \\
+\midrule
+GET    & /api/classes             & Parametri \texttt{upcoming, from, to, trainerId, category, status} \\
+GET    & /api/classes/:id         & Corso con l'elenco degli iscritti \\
+POST   & /api/classes             & Creazione \\
+PATCH  & /api/classes/:id         & Modifica; l'annullamento libera tutti gli iscritti \\
+DELETE & /api/classes/:id         & \textbf{admin} \\
+GET    & /api/bookings            & Parametri \texttt{classId, memberId, status, upcoming} \\
+POST   & /api/bookings            & Corpo \texttt{\{classId, memberId\}} \\
+POST   & /api/classes/:id/bookings & Corpo \texttt{\{memberId\}} \\
+PATCH  & /api/bookings/:id        & Corpo \texttt{\{status\}}: booked, attended, no-show, cancelled \\
+DELETE & /api/bookings/:id        & Annulla conservando lo storico \\
+GET    & /api/checkins            & Parametri \texttt{today, memberId, from, to, limit} \\
+POST   & /api/checkins            & Corpo \texttt{\{memberId\}} \\
+DELETE & /api/checkins/:id        & \textbf{admin} \\
+\bottomrule
+\end{tabular}
+\caption{Endpoint di corsi, prenotazioni e ingressi}
+\end{table}
+
+\section{Formato degli errori}
+
+Ogni risposta di errore ha la stessa struttura. Per le violazioni di
+validazione il campo \texttt{details} contiene una voce per ciascun campo
+problematico, ed è quello che il front end aggancia sotto i campi del modulo.
+
+\begin{lstlisting}[caption={Risposta 422 con dettaglio per campo}]
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Some fields need your attention",
+    "details": {
+      "firstName": "is required",
+      "email": "has an invalid format"
+    }
+  }
+}
+\end{lstlisting}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{7.6cm}}
+\toprule
+\textbf{Stato} & \textbf{Codice} & \textbf{Significato} \\
+\midrule
+400 & bad\_request       & Parametri mancanti o corpo non JSON \\
+401 & unauthorized       & Token assente, non valido, scaduto o ruolo insufficiente \\
+404 & not\_found         & Risorsa o percorso inesistente \\
+405 & method\_not\_allowed & Il percorso esiste ma non con questo verbo \\
+409 & conflict           & Corpo valido, ma lo stato del sistema vieta l'operazione \\
+413 & payload\_too\_large & Corpo oltre 512 KB \\
+422 & validation\_failed & Campi non validi, con dettaglio per campo \\
+500 & internal\_error    & Errore inatteso; i dettagli restano nel log del server \\
+\bottomrule
+\end{tabular}
+\caption{Codici di errore usati dall'API}
+\end{table}
+
+\chapter{Il front end: fondamenta}
+\label{cap:fe-core}
+
+\section{Configurazione di build}
+\label{sec:vite}
+
+\begin{lstlisting}[language=JavaScript,caption={vite.config.ts, estratto}]
+export default defineConfig({
+  plugins: [vue()],
+  resolve: {
+    alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
+  },
+  server: {
+    port: 5173,
+    proxy: {
+      // Mantiene il browser su una sola origine durante lo sviluppo.
+      '/api': { target: 'http://localhost:4000', changeOrigin: true },
+    },
+  },
+  test: { environment: 'jsdom', globals: true, include: ['tests/unit/**/*.spec.ts'] },
+});
+\end{lstlisting}
+
+L'alias \texttt{@} punta a \texttt{src/}: gli import restano leggibili anche in
+file annidati (\texttt{@/store/auth} invece di \texttt{../../store/auth}) e
+spostare un file non obbliga a riscrivere i percorsi relativi.
+
+Il proxy su \texttt{/api} è il motivo per cui in sviluppo non servono
+configurazioni CORS lato browser: la pagina e le chiamate API partono dalla
+stessa origine \texttt{localhost:5173}, e Vite inoltra al server sulla 4000.
+
+Il \texttt{tsconfig.json} attiva \texttt{strict}, \texttt{noUnusedLocals} e
+\texttt{noUnusedParameters}: import inutilizzati e tipi impliciti
+\texttt{any} fanno fallire la compilazione, non passano inosservati.
+
+\section{types/index.ts --- il vocabolario condiviso}
+\label{sec:types}
+
+Centosettanta righe che descrivono ogni entità scambiata con l'API. Sono la
+fonte di verità dei tipi per tutto il front end.
+
+\begin{lstlisting}[language=Java,caption={Alcuni tipi di dominio}]
+export type MemberStatus = 'active' | 'paused' | 'expired' | 'cancelled';
+export type BookingStatus = 'booked' | 'attended' | 'no-show' | 'cancelled';
+export type UserRole = 'admin' | 'staff';
+
+export interface Member {
+  id: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  email: string;
+  status: MemberStatus;
+  planId?: string;
+  plan: Plan | null;
+  joinedAt: string;
+  membershipEnd?: string;
+}
+
+export interface MemberDetail extends Member {
+  bookings: Booking[];
+  checkins: CheckIn[];
+  stats: { totalVisits: number; upcomingBookings: number };
+}
+
+export interface Paginated<T> {
+  items: T[]; total: number; page: number; pageSize: number;
+}
+\end{lstlisting}
+
+Gli stati sono \emph{union} di stringhe letterali, non \texttt{string}: scrivere
+\texttt{status = 'actve'} è un errore di compilazione, non un bug scoperto in
+produzione. L'ereditarietà \texttt{MemberDetail extends Member} riflette
+esattamente la differenza tra l'endpoint di elenco e quello di dettaglio.
+\texttt{Paginated<T>} è generico e vale per qualunque elenco paginato.
+
+\section{services/api-client.ts --- il cliente HTTP}
+\label{sec:api-client}
+
+Centotre righe che incapsulano \texttt{fetch}. Nessun componente chiama mai
+\texttt{fetch} direttamente.
+
+\begin{lstlisting}[language=Java,caption={Errore tipizzato con dettagli per campo}]
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, string>;
+
+  constructor(status: number, message: string, code = 'error',
+              details: Record<string, string> = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status; this.code = code; this.details = details;
+  }
+
+  get isUnauthorized(): boolean { return this.status === 401; }
+}
+\end{lstlisting}
+
+\begin{lstlisting}[language=Java,caption={Il corpo della funzione request}]
+const request = async <T>(path: string, options: RequestOptions = {}): Promise<T> => {
+  const { method = 'GET', body, query } = options;
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, query), {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the server. Is the API running?', 'network_error');
+  }
+
+  if (response.status === 204) return undefined as T;
+
+  const text = await response.text();
+  const payload = text ? (JSON.parse(text) as unknown) : null;
+
+  if (!response.ok) {
+    const { error } = (payload ?? {}) as Partial<ApiErrorBody>;
+    if (response.status === 401) onUnauthorized?.();
+    throw new ApiError(response.status, error?.message ?? 'Request failed',
+                       error?.code ?? 'error', error?.details ?? {});
+  }
+  return payload as T;
+};
+\end{lstlisting}
+
+Cinque responsabilità concentrate qui:
+
+\begin{enumerate}
+  \item \textbf{Token.} Letto da \texttt{localStorage} all'avvio del modulo e
+        aggiunto automaticamente a ogni richiesta.
+  \item \textbf{Errori di rete.} Un \texttt{fetch} che fallisce non produce una
+        eccezione anonima ma un \texttt{ApiError} con un messaggio
+        comprensibile ("il server non risponde, è avviato?").
+  \item \textbf{Errori HTTP.} La busta di errore del server viene tradotta in
+        \texttt{ApiError}, dettagli per campo compresi. È il ponte che permette
+        ai moduli di mostrare i messaggi sotto i campi giusti.
+  \item \textbf{Sessione scaduta.} Un 401, da qualunque chiamata provenga,
+        invoca il gestore registrato dallo store di autenticazione, che
+        cancella la sessione. Non serve ripetere il controllo nelle viste.
+  \item \textbf{Query string.} \texttt{buildUrl} scarta i parametri vuoti o
+        nulli, così un filtro non impostato non finisce nell'URL.
+\end{enumerate}
+
+\section{services/gym-service.ts --- gli endpoint tipizzati}
+\label{sec:gym-service}
+
+Traduce l'API in funzioni con firme precise, raggruppate per risorsa.
+
+\begin{lstlisting}[language=Java,caption={Esempi di gruppi di endpoint}]
+export const membersApi = {
+  list:   (query: MemberQuery = {}) => http.get<Paginated<Member>>('/members', query),
+  get:    (id: string) => http.get<MemberDetail>(`/members/${id}`),
+  create: (payload: MemberPayload) => http.post<Member>('/members', payload),
+  update: (id: string, payload: MemberPayload) => http.patch<Member>(`/members/${id}`, payload),
+  remove: (id: string) => http.delete<void>(`/members/${id}`),
+};
+
+export const bookingsApi = {
+  create: (classId: string, memberId: string) =>
+    http.post<Booking>('/bookings', { classId, memberId }),
+  setStatus: (id: string, status: BookingStatus) =>
+    http.patch<Booking>(`/bookings/${id}`, { status }),
+  cancel: (id: string) => http.delete<Booking>(`/bookings/${id}`),
+};
+\end{lstlisting}
+
+I tipi di payload sono derivati da quelli di dominio invece di essere
+riscritti:
+
+\begin{lstlisting}[language=Java,caption={Payload derivati con Partial e Pick}]
+export type MemberPayload = Partial<Pick<Member,
+  'firstName' | 'lastName' | 'email' | 'phone' | 'status' | 'planId' |
+  'membershipStart' | 'membershipEnd' | 'notes'>>;
+\end{lstlisting}
+
+\texttt{Pick} seleziona i campi che il client può inviare --- escludendo per
+costruzione quelli calcolati dal server come \texttt{id}, \texttt{fullName} o
+\texttt{plan} --- e \texttt{Partial} li rende opzionali, come richiede una
+modifica parziale. Se un giorno \texttt{Member} cambia, il payload segue
+automaticamente.
+
+\section{utils/format.ts --- presentazione}
+\label{sec:format}
+
+Formattazione centralizzata basata su \texttt{Intl}, quindi rispettosa della
+lingua e del fuso del browser.
+
+\begin{lstlisting}[language=Java,caption={Importi, tempo relativo, input datetime-local}]
+export const formatMoney = (cents: number, showCents = true): string =>
+  (showCents ? currencyWithCents : currency).format((cents ?? 0) / 100);
+
+export const formatRelative = (value?: string | null): string => {
+  if (!value) return '-';
+  const diffMs = new Date(value).getTime() - Date.now();
+  const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+    ['minute', 60_000], ['hour', 3_600_000],
+    ['day', 86_400_000], ['week', 604_800_000],
+  ];
+  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  let [unit, ms] = units[0];
+  for (const [nextUnit, nextMs] of units) {
+    if (Math.abs(diffMs) >= nextMs) [unit, ms] = [nextUnit, nextMs];
+  }
+  return formatter.format(Math.round(diffMs / ms), unit);
+};
+
+export const toDateTimeLocal = (value?: string | null): string => {
+  const date = value ? new Date(value) : new Date();
+  const offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+};
+\end{lstlisting}
+
+Il denaro viaggia in centesimi come intero e diventa valuta solo qui: i numeri
+in virgola mobile non sono adatti agli importi, e concentrare la conversione in
+un punto evita divisioni per cento sparse nel codice.
+
+\texttt{formatRelative} sceglie l'unità più grande che ha senso per la
+distanza temporale, così il cruscotto scrive "tra 3 giorni" invece di "tra
+4320 minuti".
+
+\texttt{toDateTimeLocal} risolve un problema pratico: l'elemento
+\texttt{<input type="datetime-local">} vuole un orario locale \emph{senza}
+fuso, mentre l'API parla ISO UTC. La funzione sottrae lo scostamento del fuso
+prima di troncare la stringa; il percorso inverso avviene nel modulo dei corsi
+con \texttt{new Date(...).toISOString()}.
+
+\section{composables/useAsync.ts}
+\label{sec:useasync}
+
+Il composable più importante: elimina la tripletta
+\emph{caricamento / errore / dati} ripetuta in ogni vista.
+
+\begin{lstlisting}[language=Java,caption={src/composables/useAsync.ts}]
+export const useAsync = <T, Args extends unknown[]>(
+  task: (...args: Args) => Promise<T>,
+  initial: T,
+): UseAsync<T, Args> => {
+  const data = shallowRef(initial) as Ref<T>;
+  const loading = ref(false);
+  const error = ref<string | null>(null);
+  const fieldErrors = ref<Record<string, string>>({});
+
+  const run = async (...args: Args): Promise<T | undefined> => {
+    loading.value = true;
+    error.value = null;
+    fieldErrors.value = {};
+    try {
+      const result = await task(...args);
+      data.value = result;
+      return result;
+    } catch (caught) {
+      if (caught instanceof ApiError) {
+        error.value = caught.message;
+        fieldErrors.value = caught.details;
+      } else {
+        error.value = caught instanceof Error ? caught.message : 'Something went wrong';
+      }
+      return undefined;
+    } finally {
+      loading.value = false;
+    }
+  };
+
+  return { data, loading, error, fieldErrors, run, reset };
+};
+\end{lstlisting}
+
+Quattro proprietà degne di nota. Il blocco \texttt{finally} garantisce che lo
+stato di caricamento si spenga anche in caso di errore, il difetto più comune
+quando questa logica è scritta a mano ogni volta. In caso di errore il valore
+precedente di \texttt{data} viene conservato: la tabella resta a schermo invece
+di svuotarsi sotto il messaggio d'errore. Gli errori per campo vengono estratti
+a parte, pronti da passare ai moduli. Infine \texttt{shallowRef} evita di
+rendere reattivo in profondità un elenco di centinaia di oggetti che viene
+comunque sostituito per intero a ogni caricamento.
+
+L'uso tipico in una vista si riduce a una riga:
+
+\begin{lstlisting}[language=Java,caption={Uso in DashboardPage.vue}]
+const { data: overview, loading, error, run } = useAsync<Overview | null, []>(
+  () => statsApi.overview(), null);
+
+onMounted(run);
+\end{lstlisting}
+
+\section{composables/useDebouncedRef.ts}
+\label{sec:usedebounced}
+
+Ventotto righe costruite su \texttt{customRef}, la primitiva di Vue che
+consente di controllare esattamente quando una dipendenza reattiva viene
+tracciata e quando notifica un cambiamento.
+
+\begin{lstlisting}[language=Java,caption={src/composables/useDebouncedRef.ts}]
+export const useDebouncedRef = <T>(value: T, delay = 300): Ref<T> => {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  return customRef<T>((track, trigger) => ({
+    get() {
+      track();
+      return value;
+    },
+    set(next) {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        value = next;
+        trigger();
+      }, delay);
+    },
+  }));
+};
+\end{lstlisting}
+
+La lettura traccia la dipendenza come un \texttt{ref} normale; la scrittura
+invece rimanda l'aggiornamento e annulla quello precedente. Il risultato è che
+digitando "priya" parte una sola richiesta invece di cinque. La differenza
+rispetto a un \texttt{setTimeout} messo nel gestore dell'evento è che il
+ritardo è incapsulato nel valore: chi lo usa scrive
+\texttt{watch(search, load)} e non sa nulla del meccanismo.
+
+\section{Gli store Pinia}
+\label{sec:store}
+
+Tre store, tutti scritti in stile \emph{setup}: la funzione restituisce
+\texttt{ref} e funzioni, esattamente come un componente. È lo stile che si
+integra meglio con TypeScript, perché i tipi si deducono senza annotazioni.
+
+\subsection{store/auth.ts --- sessione}
+
+\begin{lstlisting}[language=Java,caption={src/store/auth.ts, estratto}]
+export const useAuthStore = defineStore('auth', () => {
+  const user = ref<AuthUser | null>(null);
+  const token = ref<string | null>(getToken());
+
+  const isAuthenticated = computed(() => Boolean(token.value && user.value));
+  const isAdmin = computed(() => user.value?.role === 'admin');
+
+  const clear = () => {
+    user.value = null;
+    token.value = null;
+    setToken(null);
+  };
+
+  /** Ripristina la sessione dopo un ricaricamento; false se il token è scaduto. */
+  const restore = async (): Promise<boolean> => {
+    if (!token.value) return false;
+    if (user.value) return true;
+    try {
+      user.value = await authApi.me();
+      return true;
+    } catch {
+      clear();
+      return false;
+    }
+  };
+
+  // Un token rifiutato ovunque nell'app chiude subito la sessione.
+  setUnauthorizedHandler(clear);
+
+  return { user, token, loading, error, isAuthenticated, isAdmin, login, restore, logout };
+});
+\end{lstlisting}
+
+Il punto delicato è \texttt{restore}. Dopo un ricaricamento della pagina il
+token è ancora in \texttt{localStorage} ma l'utente no, perché la memoria
+JavaScript è stata azzerata. La funzione chiede al server chi è il portatore
+del token: se il server risponde, la sessione riparte; se lo rifiuta, la
+sessione viene cancellata. È l'unico modo per distinguere un token valido da
+uno scaduto senza fidarsi di quanto sta nel browser.
+
+La riga \texttt{setUnauthorizedHandler(clear)} chiude il cerchio con il client
+HTTP: qualunque chiamata riceva 401, la sessione cade una volta sola e in un
+punto solo.
+
+\subsection{store/gym.ts --- dati di riferimento}
+
+Abbonamenti e istruttori cambiano di rado ma servono a quasi tutti i moduli
+(la tendina dell'abbonamento nella scheda socio, quella dell'istruttore nel
+modulo corso). Tenerli in una cache evita di richiederli a ogni apertura.
+
+\begin{lstlisting}[language=Java,caption={Caricamento unico e parallelo}]
+const load = async (force = false): Promise<void> => {
+  if (loaded.value && !force) return;
+  loading.value = true;
+  try {
+    const [loadedPlans, loadedTrainers] = await Promise.all([
+      plansApi.list(), trainersApi.list(),
+    ]);
+    plans.value = loadedPlans;
+    trainers.value = loadedTrainers;
+    loaded.value = true;
+  } finally {
+    loading.value = false;
+  }
+};
+\end{lstlisting}
+
+Il flag \texttt{loaded} rende la chiamata idempotente: tre viste che chiamano
+\texttt{gym.load()} in \texttt{onMounted} producono una sola coppia di
+richieste. Le due richieste partono in parallelo con \texttt{Promise.all},
+dimezzando l'attesa rispetto a due \texttt{await} in sequenza. Il parametro
+\texttt{force} serve dopo una modifica al listino.
+
+\subsection{store/notifications.ts --- messaggi temporanei}
+
+\begin{lstlisting}[language=Java,caption={Coda di notifiche con scomparsa automatica}]
+const push = (message: string, kind: ToastKind = 'info') => {
+  const id = nextId++;
+  toasts.value = [...toasts.value, { id, kind, message }];
+  setTimeout(() => dismiss(id), DISMISS_AFTER_MS);
+  return id;
+};
+
+return {
+  toasts, push, dismiss,
+  success: (message: string) => push(message, 'success'),
+  error:   (message: string) => push(message, 'error'),
+  info:    (message: string) => push(message, 'info'),
+};
+\end{lstlisting}
+
+Un identificativo progressivo e non un indice: le notifiche scompaiono in
+ordine qualunque, e un indice diventerebbe subito sbagliato. Le tre scorciatoie
+rendono il codice delle viste leggibile:
+\texttt{notifications.success('Socio aggiornato')}.
+
+\section{router/index.ts --- rotte e guardia}
+\label{sec:fe-router}
+
+\begin{lstlisting}[language=Java,caption={Definizione delle rotte, estratto}]
+const routes: RouteRecordRaw[] = [
+  { path: '/login', name: 'login',
+    component: () => import('@/views/LoginPage.vue'),
+    meta: { public: true, title: 'Sign in' } },
+  { path: '/', name: 'dashboard',
+    component: () => import('@/views/DashboardPage.vue'),
+    meta: { title: 'Dashboard' } },
+  { path: '/members/:id', name: 'member-detail',
+    component: () => import('@/views/MemberDetailPage.vue'),
+    props: true, meta: { title: 'Member' } },
+  ...
+];
+\end{lstlisting}
+
+Ogni componente di vista è importato con una funzione (\emph{lazy loading}):
+Vite ne fa un bundle separato, scaricato solo quando si visita quella rotta. La
+pagina di accesso non trascina con sé il codice del cruscotto.
+
+L'opzione \texttt{props: true} trasforma il parametro di percorso in una
+proprietà del componente: la vista dichiara \texttt{defineProps<\{ id: string
+\}>()} e resta indipendente dal router, quindi testabile da sola.
+
+\begin{lstlisting}[language=Java,caption={Guardia globale}]
+router.beforeEach(async (to) => {
+  const auth = useAuthStore();
+  const signedIn = await auth.restore();
+
+  if (!to.meta.public && !signedIn) {
+    return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } };
+  }
+  if (to.name === 'login' && signedIn) return { name: 'dashboard' };
+  return true;
+});
+\end{lstlisting}
+
+La guardia è asincrona perché \texttt{restore} può dover interrogare il
+server. Chi arriva su una rotta protetta senza sessione viene mandato al login
+con il percorso richiesto in \texttt{redirect}, e dopo l'accesso torna dove
+voleva andare. Chi ha già una sessione e apre \texttt{/login} viene rimandato
+al cruscotto.
+
+Il tipo di \texttt{meta} è esteso in modo esplicito, così \texttt{title} e
+\texttt{public} sono campi tipizzati e non chiavi arbitrarie:
+
+\begin{lstlisting}[language=Java,caption={Estensione del tipo RouteMeta}]
+declare module 'vue-router' {
+  interface RouteMeta {
+    title?: string;
+    public?: boolean;
+  }
+}
+\end{lstlisting}
+
+\chapter{Il front end: componenti}
+\label{cap:fe-components}
+
+I componenti sono divisi in due famiglie. In \texttt{components/base/} stanno i
+mattoni generici, che non sanno nulla di palestre e potrebbero essere usati in
+qualunque altro progetto. In \texttt{components/gym/} stanno quelli legati al
+dominio.
+
+\section{BaseButton.vue}
+\label{sec:basebutton}
+
+\begin{lstlisting}[language=Java,caption={Proprietà e classi calcolate}]
+interface Props {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  size?: 'sm' | 'md';
+  type?: 'button' | 'submit' | 'reset';
+  disabled?: boolean;
+  loading?: boolean;
+  block?: boolean;
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  variant: 'primary', size: 'md', type: 'button',
+  disabled: false, loading: false, block: false,
+});
+
+const classes = computed(() => [
+  'button', `button--${props.variant}`, `button--${props.size}`,
+  { 'button--block': props.block, 'button--loading': props.loading },
+]);
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Template}]
+<button :type="type" :class="classes" :disabled="disabled || loading" :aria-busy="loading">
+  <span v-if="loading" class="button__spinner" aria-hidden="true" />
+  <slot />
+</button>
+\end{lstlisting}
+
+Il dettaglio che conta è \texttt{:disabled="disabled || loading"}: durante il
+salvataggio il pulsante si disabilita da solo, quindi un doppio clic non può
+inviare due volte lo stesso modulo. L'attributo \texttt{aria-busy} comunica lo
+stesso stato alle tecnologie assistive, e l'indicatore rotante è marcato
+\texttt{aria-hidden} perché è decorazione, non informazione.
+
+\section{BaseField.vue}
+\label{sec:basefield}
+
+Avvolge un campo di modulo e si occupa di etichetta, suggerimento e messaggio
+d'errore, delegando il controllo vero e proprio allo slot.
+
+\begin{lstlisting}[caption={src/components/base/BaseField.vue, template}]
+<div class="field">
+  <label class="field__label" :for="fieldId">
+    {{ label }}
+    <span v-if="required" class="field__required" aria-hidden="true">*</span>
+  </label>
+  <slot :id="fieldId" :describedBy="..." :invalid="Boolean(error)" />
+  <p v-if="hint && !error" class="field__hint">{{ hint }}</p>
+  <p v-if="error" :id="`${fieldId}-error`" class="field__error" role="alert">{{ error }}</p>
+</div>
+\end{lstlisting}
+
+L'identificativo è generato con \texttt{useId()} di Vue 3.5 e passato allo
+slot: l'etichetta e il controllo restano collegati senza che chi usa il
+componente debba inventare identificativi univoci. Un errore è annunciato con
+\texttt{role="alert"}, quindi letto immediatamente da uno screen reader.
+
+L'uso nei moduli è compatto:
+
+\begin{lstlisting}[caption={Uso tipico}]
+<BaseField v-slot="{ id, invalid }" label="Email" required :error="fieldErrors.email">
+  <input :id="id" v-model="form.email" type="email" :aria-invalid="invalid" required />
+</BaseField>
+\end{lstlisting}
+
+Dove \texttt{fieldErrors.email} è esattamente il dettaglio arrivato dal server
+nella risposta 422: la validazione scritta una volta sola nel servizio di
+dominio finisce sotto il campo giusto del modulo, senza essere riscritta nel
+client.
+
+\section{BaseModal.vue}
+\label{sec:basemodal}
+
+\begin{lstlisting}[language=Java,caption={Gestione del focus e del tasto Esc}]
+const onKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && props.open) emit('close');
+};
+
+// All'apertura il focus entra nella finestra: chi naviga da tastiera
+// non resta indietro.
+watch(() => props.open, async (open) => {
+  document.body.style.overflow = open ? 'hidden' : '';
+  if (!open) return;
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  dialog.value?.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
+});
+
+onMounted(() => document.addEventListener('keydown', onKeydown));
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown);
+  document.body.style.overflow = '';
+});
+\end{lstlisting}
+
+Quattro comportamenti attesi da una finestra modale sono implementati qui:
+chiusura con \texttt{Esc}, chiusura cliccando sullo sfondo
+(\texttt{@click.self}), blocco dello scorrimento della pagina sottostante, e
+spostamento del focus sul primo campo. L'attesa di un
+\texttt{requestAnimationFrame} serve perché il focus si può assegnare solo
+dopo che l'elemento è stato effettivamente inserito nel DOM.
+
+Il ripristino di \texttt{overflow} in \texttt{onBeforeUnmount} evita un bug
+sottile: se il componente viene smontato mentre la finestra è aperta, la
+pagina resterebbe bloccata per sempre.
+
+Il contenuto è portato in fondo a \texttt{<body>} con \texttt{<Teleport>},
+così nessun \texttt{overflow: hidden} di un contenitore intermedio può
+ritagliare la finestra.
+
+\section{DataState.vue}
+\label{sec:datastate}
+
+Rende uniforme la gestione dei quattro stati di una schermata che carica dati.
+
+\begin{lstlisting}[caption={Le quattro possibilità, in ordine di precedenza}]
+<div v-if="loading" class="state" role="status"> ... </div>
+
+<div v-else-if="error" class="state state--error" role="alert">
+  <p class="state__text">{{ error }}</p>
+  <button class="state__retry" type="button" @click="$emit('retry')">Try again</button>
+</div>
+
+<div v-else-if="empty" class="state">
+  <p class="state__text">{{ emptyText }}</p>
+  <slot name="empty-action" />
+</div>
+
+<slot v-else />
+\end{lstlisting}
+
+L'ordine è significativo: caricamento, errore, vuoto, dati. Il messaggio
+d'errore non è un vicolo cieco perché porta con sé un pulsante che emette
+\texttt{retry}, e la vista lo collega alla stessa funzione di caricamento.
+Il testo del caso vuoto è una proprietà, così ogni schermata può dire
+qualcosa di utile ("Nessun socio corrisponde ai filtri" invece di "Nessun
+dato").
+
+\section{StatusBadge.vue e gli altri}
+\label{sec:altri-base}
+
+\texttt{StatusBadge} traduce uno stato in un colore, con una sola funzione
+calcolata che copre tutti i domini (soci, corsi, prenotazioni):
+
+\begin{lstlisting}[language=Java,caption={Dallo stato al tono cromatico}]
+const tone = computed(() => {
+  switch (props.status) {
+    case 'active': case 'booked': case 'attended': case 'scheduled':
+      return 'positive';
+    case 'paused': case 'no-show':
+      return 'warning';
+    case 'expired': case 'cancelled':
+      return 'negative';
+    default:
+      return 'neutral';
+  }
+});
+\end{lstlisting}
+
+Il caso \texttt{default} evita che uno stato nuovo faccia sparire l'etichetta:
+verrebbe mostrata in grigio. Il testo dello stato è sempre scritto per esteso
+accanto al colore, perché il colore da solo non è accessibile a chi non lo
+distingue.
+
+\texttt{ToastHost} disegna la coda dello store notifiche in un contenitore
+\texttt{aria-live="polite"}, così i messaggi vengono annunciati senza
+interrompere quello che l'utente sta facendo. \texttt{StatCard} è
+un riquadro numerico per il cruscotto; \texttt{AttendanceChart} disegna
+l'istogramma delle presenze con semplici elementi ridimensionati in
+percentuale, senza librerie di grafici:
+
+\begin{lstlisting}[language=Java,caption={Altezza delle barre normalizzata sul massimo}]
+const peak = computed(() => Math.max(1, ...props.trend.map((day) => day.count)));
+
+const heightFor = (count: number) =>
+  `${Math.max(4, Math.round((count / peak.value) * 100))}%`;
+\end{lstlisting}
+
+Il \texttt{Math.max(1, ...)} evita la divisione per zero quando non ci sono
+ingressi, e il minimo del 4\% lascia visibile una traccia anche per i giorni a
+zero.
+
+\section{MemberForm.vue e ClassForm.vue}
+\label{sec:forms}
+
+I due moduli complessi seguono lo stesso schema: stato locale
+\texttt{reactive}, sincronizzazione con la proprietà in ingresso, emissione
+del payload verso il genitore.
+
+\begin{lstlisting}[language=Java,caption={Ricarica del modulo quando cambia l'entità in modifica}]
+watch(() => props.member, (member) => {
+  Object.assign(form, {
+    firstName: member?.firstName ?? '',
+    lastName:  member?.lastName ?? '',
+    email:     member?.email ?? '',
+    phone:     member?.phone ?? '',
+    status:    member?.status ?? 'active',
+    planId:    member?.planId ?? '',
+    notes:     member?.notes ?? '',
+  });
+}, { immediate: true });
+\end{lstlisting}
+
+L'opzione \texttt{immediate: true} fa scattare il riempimento anche al primo
+montaggio, quindi non serve duplicare i valori iniziali. Lo stesso
+\texttt{watch} copre sia "apri il modulo su un altro socio" sia "apri il
+modulo vuoto per un nuovo socio".
+
+Il modulo non salva: emette. Il componente genitore decide se chiamare
+\texttt{create} o \texttt{update} e gestisce l'esito. È la separazione che
+rende i due moduli riutilizzabili in contesti diversi senza modifiche.
+
+\texttt{ClassForm} aggiunge la conversione del fuso orario al momento
+dell'invio:
+
+\begin{lstlisting}[language=Java,caption={Da orario locale a ISO}]
+const submit = () => {
+  emit('submit', {
+    ...form,
+    // datetime-local non ha fuso: quello del browser è quello della palestra.
+    startsAt: new Date(form.startsAt).toISOString(),
+    durationMinutes: Number(form.durationMinutes),
+    capacity: Number(form.capacity),
+  });
+};
+\end{lstlisting}
+
+\section{AppSidebar.vue e App.vue}
+\label{sec:layout}
+
+La barra laterale è guidata da un elenco di oggetti, non da sei blocchi di
+markup ripetuti:
+
+\begin{lstlisting}[language=Java,caption={Voci di navigazione}]
+const items: NavItem[] = [
+  { to: '/', label: 'Dashboard', icon: '...', exact: true },
+  { to: '/members', label: 'Members', icon: '...' },
+  { to: '/classes', label: 'Classes', icon: '...' },
+  { to: '/check-in', label: 'Check-in desk', icon: '...' },
+  { to: '/plans', label: 'Plans', icon: '...' },
+  { to: '/trainers', label: 'Trainers', icon: '...' },
+];
+\end{lstlisting}
+
+Il campo \texttt{exact} merita una spiegazione, perché corregge un errore vero
+trovato in revisione. Vue Router marca attivo un collegamento quando la rotta
+corrente \emph{inizia} con il suo percorso. Poiché ogni percorso inizia con
+\texttt{/}, la voce "Dashboard" risultava evidenziata su tutte le pagine. La
+soluzione applica a quella voce la sola classe di corrispondenza esatta:
+
+\begin{lstlisting}[caption={Attivazione corretta}]
+<RouterLink
+  :to="item.to"
+  :active-class="item.exact ? '' : 'sidebar__link--active'"
+  :exact-active-class="item.exact ? 'sidebar__link--active' : ''">
+\end{lstlisting}
+
+Così "Members" resta evidenziato anche su \texttt{/members/123}, mentre
+"Dashboard" si accende solo su \texttt{/}.
+
+\texttt{App.vue} definisce la struttura di pagina con una griglia CSS a tre
+aree (barra laterale, intestazione, contenuto) e la nasconde quando non c'è
+sessione, così la pagina di accesso occupa tutto lo schermo:
+
+\begin{lstlisting}[language=Java,caption={Struttura visibile solo a sessione aperta}]
+const showChrome = computed(() => auth.isAuthenticated && route.name !== 'login');
+\end{lstlisting}
+
+Sotto i 900 pixel la barra laterale diventa un pannello a scomparsa con
+sovrapposizione scura, comandato da un pulsante nell'intestazione. Il passaggio
+tra viste è animato con una dissolvenza breve, disattivata automaticamente per
+chi ha richiesto meno animazioni nel sistema operativo:
+
+\begin{lstlisting}[caption={Rispetto della preferenza di sistema, da assets/main.css}]
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+\end{lstlisting}
+
+\section{assets/main.css --- il sistema di stile}
+\label{sec:css}
+
+Nessun framework CSS. Centoquarantuno righe definiscono variabili per colori,
+spaziature, raggi e ombre; i componenti usano quelle variabili in stili
+\texttt{scoped}.
+
+\begin{lstlisting}[caption={Estratto delle variabili}]
+:root {
+  --color-bg: #f5f6f8;
+  --color-surface: #ffffff;
+  --color-border: #e2e5eb;
+  --color-text: #1b2030;
+  --color-text-muted: #667085;
+  --color-primary: #1d4ed8;
+  --color-success: #0f7b52;
+  --color-danger: #b42318;
+
+  --radius-sm: 6px;  --radius-md: 10px;  --radius-lg: 16px;
+  --space-1: 4px;    --space-2: 8px;     --space-3: 12px;
+  --space-4: 16px;   --space-5: 24px;    --space-6: 32px;
+}
+\end{lstlisting}
+
+Il vantaggio pratico: cambiare l'identità visiva della palestra significa
+modificare qualche variabile in un file, non cercare codici colore in
+trentacinque componenti. Gli stili \texttt{scoped} garantiscono che le classi
+di un componente non possano influenzare gli altri, quindi nomi come
+\texttt{.panel} o \texttt{.list} restano sicuri anche se ripetuti.
+
+\chapter{Il front end: le viste}
+\label{cap:fe-views}
+
+Dieci componenti in \texttt{src/views/}, uno per rotta.
+
+\section{LoginPage.vue}
+\label{sec:login-view}
+
+Centotrenta righe: due campi, un messaggio d'errore, un pulsante. La logica sta
+tutta nello store, la vista si limita a raccogliere i dati e a gestire il
+rientro:
+
+\begin{lstlisting}[language=Java,caption={Accesso e ritorno alla pagina richiesta}]
+const submit = async () => {
+  const signedIn = await auth.login(email.value, password.value);
+  if (!signedIn) return;
+  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
+  router.push(redirect);
+};
+\end{lstlisting}
+
+Il controllo \texttt{typeof ... === 'string'} non è pedanteria: i parametri di
+query in Vue Router possono essere array o \texttt{null}, e senza il controllo
+un URL costruito ad arte potrebbe far fallire la navigazione. I campi sono
+precompilati con le credenziali dimostrative, che sono anche indicate sotto il
+modulo: è una schermata di dimostrazione, e la prima cosa da cambiare prima di
+un uso reale.
+
+\section{DashboardPage.vue}
+\label{sec:dashboard-view}
+
+Una sola chiamata (\texttt{GET /api/stats/overview}) alimenta l'intera pagina:
+quattro riquadri numerici, l'istogramma delle presenze, i prossimi corsi, la
+distribuzione per abbonamento e lo stato degli abbonamenti.
+
+\begin{lstlisting}[caption={Composizione della pagina}]
+<DataState :loading="loading" :error="error" @retry="run">
+  <div v-if="overview" class="dashboard">
+    <div class="dashboard__stats">
+      <StatCard label="Active members" :value="overview.members.active"
+        :hint="`${overview.members.total} total - ${overview.members.joinedThisMonth} joined this month`" />
+      <StatCard label="Check-ins today" :value="overview.checkins.today" accent="success" ... />
+      <StatCard label="Classes this week" :value="overview.classes.upcoming" ... />
+      <StatCard label="Monthly recurring revenue"
+        :value="formatMoney(overview.revenue.monthlyRecurringCents, false)" accent="warning" ... />
+    </div>
+    ...
+  </div>
+</DataState>
+\end{lstlisting}
+
+Ogni numero è accompagnato da un contesto (\texttt{hint}): "24 attivi" da solo
+dice poco, "24 attivi su 31, 3 iscritti questo mese" è un'informazione
+gestionale. Il ricavo è mostrato senza centesimi, perché è una stima e la
+precisione al centesimo sarebbe fuorviante.
+
+\section{MembersPage.vue}
+\label{sec:members-view}
+
+La vista più articolata: ricerca con ritardo, tre filtri, paginazione,
+finestra modale di creazione e modifica, check-in rapido e cancellazione.
+
+\begin{lstlisting}[language=Java,caption={Filtri e ricarica}]
+const search = useDebouncedRef('', 300);
+const status = ref<MemberStatus | ''>('');
+const planId = ref('');
+const page = ref(1);
+
+const { data: result, loading, error, run: load } = useAsync<Paginated<Member>, []>(
+  () => membersApi.list({
+    q: search.value, status: status.value, planId: planId.value, page: page.value,
+  }), emptyPage);
+
+const pageCount = computed(() =>
+  Math.max(1, Math.ceil(result.value.total / result.value.pageSize)));
+
+// Cambiare un filtro riporta alla prima pagina prima di ricaricare.
+watch([search, status, planId], () => { page.value = 1; load(); });
+watch(page, load);
+\end{lstlisting}
+
+L'azzeramento della pagina al cambio filtro evita la situazione classica: sono
+a pagina 4, filtro per "sospesi", ottengo due risultati e vedo una tabella
+vuota perché la pagina 4 di due risultati non esiste.
+
+Il salvataggio gestisce sia la creazione sia la modifica nella stessa funzione,
+distinguendole dalla presenza di \texttt{editing}, e traduce un eventuale
+\texttt{ApiError} negli errori per campo del modulo:
+
+\begin{lstlisting}[language=Java,caption={Salvataggio con errori per campo}]
+const save = async (payload: MemberPayload) => {
+  saving.value = true;
+  formError.value = null;
+  fieldErrors.value = {};
+  try {
+    if (editing.value) {
+      await membersApi.update(editing.value.id, payload);
+      notifications.success('Member updated');
+    } else {
+      await membersApi.create(payload);
+      notifications.success('Member added');
+    }
+    modalOpen.value = false;
+    await load();
+  } catch (caught) {
+    if (caught instanceof ApiError) {
+      formError.value = caught.message;
+      fieldErrors.value = caught.details;
+    } else {
+      formError.value = 'Could not save the member';
+    }
+  } finally {
+    saving.value = false;
+  }
+};
+\end{lstlisting}
+
+Da notare che in caso di errore la finestra \emph{non} si chiude: l'utente vede
+i messaggi accanto ai campi da correggere, con i dati ancora inseriti. Il
+ricaricamento dell'elenco avviene solo dopo un salvataggio riuscito.
+
+\section{MemberDetailPage.vue}
+\label{sec:member-detail-view}
+
+Riceve l'identificativo come proprietà (grazie a \texttt{props: true} nella
+rotta) e mostra tre pannelli: abbonamento, prenotazioni, visite recenti.
+Ogni azione --- check-in, annullamento di una prenotazione --- ricarica la
+scheda al termine, così i contatori (visite totali, prenotazioni future)
+restano coerenti con quello che l'utente ha appena fatto.
+
+\section{ClassesPage.vue}
+\label{sec:classes-view}
+
+Il calendario raggruppa i corsi per giorno lato client:
+
+\begin{lstlisting}[language=Java,caption={Raggruppamento per data}]
+const days = computed(() => {
+  const groups = new Map<string, GymClass[]>();
+  for (const session of classes.value) {
+    const key = session.startsAt.slice(0, 10);
+    groups.set(key, [...(groups.get(key) ?? []), session]);
+  }
+  return [...groups.entries()].map(([date, sessions]) => ({ date, sessions }));
+});
+\end{lstlisting}
+
+Poiché il server restituisce i corsi già ordinati per orario di inizio, la
+\texttt{Map} conserva l'ordine di inserimento e i giorni escono in sequenza
+cronologica senza un ulteriore ordinamento. La chiave è ottenuta troncando la
+stringa ISO ai primi dieci caratteri, che è esattamente la data.
+
+Ogni scheda mostra una barra di riempimento:
+
+\begin{lstlisting}[caption={Indicatore di capienza}]
+<div class="meter" role="img"
+     :aria-label="`${session.bookedCount} of ${session.capacity} spots booked`">
+  <span class="meter__fill" :class="{ 'meter__fill--full': session.isFull }"
+        :style="{ width: `${Math.min(100, (session.bookedCount / session.capacity) * 100)}%` }" />
+</div>
+\end{lstlisting}
+
+La barra è marcata \texttt{role="img"} con un'etichetta testuale: chi usa uno
+screen reader riceve "12 di 18 posti prenotati" invece del silenzio di un
+elemento decorativo. Il \texttt{Math.min(100, ...)} è una difesa contro dati
+incoerenti che farebbero traboccare la barra.
+
+\section{ClassDetailPage.vue}
+\label{sec:class-detail-view}
+
+Mostra il corso, il modulo di iscrizione e l'elenco degli iscritti con le
+azioni di presenza. La tendina propone solo i soci che ha senso proporre:
+
+\begin{lstlisting}[language=Java,caption={Soci prenotabili}]
+const bookableMembers = computed(() => {
+  const taken = new Set(
+    (session.value?.roster ?? [])
+      .filter((entry) => entry.status !== 'cancelled')
+      .map((entry) => entry.memberId));
+  return members.value.items.filter((member) => !taken.has(member.id));
+});
+\end{lstlisting}
+
+Si parte dai soli soci attivi (la richiesta usa \texttt{status: 'active'}) e si
+tolgono quelli già iscritti, usando un \texttt{Set} per un confronto in tempo
+costante. Chi ha annullato torna disponibile, coerentemente con la regola del
+server.
+
+L'interfaccia riflette anche gli stati in cui non si può prenotare:
+
+\begin{lstlisting}[caption={Pulsante e messaggi coerenti con le regole del server}]
+<BaseButton type="submit" :loading="booking"
+  :disabled="!selectedMemberId || session.isFull || session.status !== 'scheduled'">
+  Book
+</BaseButton>
+
+<p v-if="session.isFull" class="panel__note">This class is full.</p>
+<p v-else-if="session.status !== 'scheduled'" class="panel__note">
+  This class is {{ session.status }}, so bookings are closed.
+</p>
+\end{lstlisting}
+
+È un raddoppio volontario delle regole: il client le anticipa per non far
+compiere all'utente un'azione destinata a fallire, ma il server resta l'unico
+a decidere. Se due addetti prenotano l'ultimo posto nello stesso istante, uno
+dei due riceve un 409 e vede la notifica di errore.
+
+\section{CheckInPage.vue}
+\label{sec:checkin-view}
+
+La schermata del banco: campo di ricerca grande, con focus automatico, e
+risultati con un pulsante per registrare l'ingresso. A fianco, l'elenco degli
+ingressi di giornata.
+
+\begin{lstlisting}[language=Java,caption={Ricerca solo quando serve}]
+const search = useDebouncedRef('', 250);
+const hasQuery = computed(() => search.value.trim().length > 0);
+
+watch(search, () => {
+  if (hasQuery.value) findMembers();
+});
+\end{lstlisting}
+
+Il ritardo è più corto che nell'elenco soci (250 ms invece di 300): al banco
+c'è una persona che aspetta. La ricerca parte solo con un testo non vuoto, per
+non scaricare l'intero elenco a ogni cancellazione del campo. Il pulsante è
+disabilitato per i soci non attivi, e la variabile \texttt{pendingId} fa girare
+l'indicatore di attesa solo sulla riga premuta, non su tutte.
+
+\section{PlansPage.vue, TrainersPage.vue, NotFoundPage.vue}
+\label{sec:other-views}
+
+Le prime due seguono lo stesso schema (griglia di schede più finestra modale)
+e nascondono i comandi di amministrazione a chi non è amministratore, con
+\texttt{v-if="auth.isAdmin"}. È un accorgimento di interfaccia, non di
+sicurezza: il divieto vero è sul server, che rifiuta comunque la richiesta di
+un token \texttt{staff}.
+
+Due conversioni meritano una nota. Nel listino il prezzo si mostra e si
+modifica in euro ma viaggia in centesimi:
+
+\begin{lstlisting}[language=Java,caption={Euro nell'interfaccia, centesimi nell'API}]
+price: plan.priceCents / 100,            // apertura del modulo
+priceCents: Math.round(Number(form.price) * 100),   // invio
+\end{lstlisting}
+
+Negli istruttori le specializzazioni sono un elenco nell'API e un campo di
+testo separato da virgole nel modulo:
+
+\begin{lstlisting}[language=Java,caption={Da testo a elenco}]
+specialties: form.specialties.split(',').map((item) => item.trim()).filter(Boolean),
+\end{lstlisting}
+
+Il \texttt{filter(Boolean)} elimina le voci vuote prodotte da virgole doppie o
+finali.
+
+\chapter{Flussi completi}
+\label{cap:flussi}
+
+Tre percorsi seguiti dall'inizio alla fine, per mostrare come i pezzi
+descritti finora collaborano.
+
+\section{Accesso}
+
+\begin{enumerate}
+  \item L'utente apre \texttt{/members}. La guardia del router chiama
+        \texttt{auth.restore()}, che non trova token e restituisce
+        \texttt{false}; la navigazione viene dirottata su
+        \texttt{/login?redirect=/members}.
+  \item L'utente invia il modulo. \texttt{authApi.login} chiama
+        \texttt{POST /api/auth/login}.
+  \item Sul server \texttt{auth-service} cerca l'utente, verifica la password
+        con \texttt{verifyPassword} (scrypt, confronto in tempo costante) ed
+        emette un token firmato HS256 valido dodici ore.
+  \item Lo store salva token e utente; \texttt{setToken} scrive il token in
+        \texttt{localStorage}.
+  \item La vista naviga verso \texttt{redirect}, cioè \texttt{/members}.
+  \item Da qui in avanti ogni chiamata parte con
+        \texttt{Authorization: Bearer ...}, aggiunta dal client HTTP.
+  \item Dopo un ricaricamento della pagina, \texttt{restore()} trova il token
+        ma non l'utente e chiama \texttt{GET /api/auth/me} per ricostruire la
+        sessione; se il token è scaduto il server risponde 401 e la sessione
+        viene cancellata.
+\end{enumerate}
+
+\section{Prenotazione di un corso}
+
+\begin{enumerate}
+  \item In \texttt{ClassDetailPage} l'addetto sceglie un socio dalla tendina,
+        che contiene solo soci attivi non ancora iscritti.
+  \item \texttt{bookingsApi.create} invia
+        \texttt{POST /api/bookings \{classId, memberId\}}.
+  \item La guardia \texttt{requireAuth} valida il token e popola
+        \texttt{ctx.user}.
+  \item \texttt{bookings-service.create} esegue i sei controlli: esistenza di
+        corso e socio, stato del corso, orario non passato, abbonamento attivo,
+        assenza di doppioni, capienza residua.
+  \item In caso di successo il record viene inserito e il datastore riscrive
+        \texttt{db.json} in modo atomico; la risposta è \texttt{201} con la
+        prenotazione arricchita di corso e socio.
+  \item La vista mostra la notifica di conferma e ricarica il corso: i
+        contatori \texttt{bookedCount} e \texttt{spotsLeft}, calcolati dal
+        server, si aggiornano insieme all'elenco iscritti.
+  \item Se invece una regola blocca l'operazione, il servizio solleva un
+        \texttt{HttpError} 409; \texttt{sendError} lo traduce in JSON, il
+        client lo trasforma in \texttt{ApiError} e la vista mostra il messaggio
+        del server ("That class is fully booked") in una notifica rossa.
+\end{enumerate}
+
+\section{Ingresso al banco}
+
+\begin{enumerate}
+  \item L'addetto digita le prime lettere del nome. Il \texttt{customRef} con
+        ritardo attende 250 ms di pausa prima di aggiornare il valore.
+  \item Il \texttt{watch} scatta una sola volta e chiama
+        \texttt{GET /api/members?q=...\&pageSize=8}.
+  \item L'addetto preme "Check in"; parte
+        \texttt{POST /api/checkins \{memberId\}}.
+  \item Il servizio verifica che l'abbonamento sia attivo e che non esista già
+        un ingresso negli ultimi cinque minuti. Se c'è, restituisce quello
+        esistente invece di crearne un altro.
+  \item La vista mostra la conferma e ricarica l'elenco degli ingressi di
+        giornata, che il server restituisce dal più recente.
+  \item Lo stesso ingresso appare, alla successiva apertura, nel cruscotto
+        (contatore "Check-ins today" e barra di oggi nell'istogramma) e nella
+        scheda del socio.
+\end{enumerate}
+
+\chapter{Test}
+\label{cap:test}
+
+\section{Test del server}
+
+Quaranta test di integrazione in \texttt{server/tests/}, eseguiti dal test
+runner incluso in Node (\texttt{node --test}). Non sono test unitari: ognuno
+parte dall'HTTP e arriva al datastore.
+
+\begin{lstlisting}[language=JavaScript,caption={Avvio dell'applicazione su archivio temporaneo}]
+export const startTestServer = async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gym-api-'));
+  const file = join(dir, 'db.json');
+  const store = createStore({ file, seed: seedData });
+  const services = createServices(store, { jwtSecret: 'test-secret', jwtTtl: 3600 });
+  const server = createServer(createApp({ services, corsOrigins: ['*'] }));
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  ...
+};
+\end{lstlisting}
+
+Due dettagli rendono la suite affidabile: \texttt{mkdtempSync} crea un archivio
+diverso per ogni file di test, e \texttt{listen(0)} lascia scegliere al sistema
+una porta libera. Le suite possono girare in parallelo senza collidere, e i
+dati reali non vengono mai toccati.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrp{6.6cm}}
+\toprule
+\textbf{File} & \textbf{Test} & \textbf{Copertura} \\
+\midrule
+auth.test.js     & 6  & Token validi e manomessi, rotte protette, separazione dei ruoli \\
+members.test.js  & 9  & Elenco, ricerca, filtri, creazione, validazione, email duplicata, modifica parziale, cancellazione a cascata \\
+classes.test.js  & 12 & Campi derivati, doppioni, capienza, corso già iniziato, socio non attivo, annullamento, presenze \\
+checkins.test.js & 7  & Ingresso, deduplica, abbonamento scaduto, aggregazioni del cruscotto \\
+plans.test.js    & 6  & Ordinamento, nome duplicato, cancellazioni bloccate, validazione \\
+\midrule
+\textbf{Totale}  & \textbf{40} & \\
+\bottomrule
+\end{tabular}
+\caption{Suite di test del server}
+\end{table}
+
+Un esempio che mostra il livello di dettaglio:
+
+\begin{lstlisting}[language=JavaScript,caption={La capienza non può scendere sotto le prenotazioni}]
+it('refuses to shrink capacity below the number of bookings', async () => {
+  const session = (await createClass({ capacity: 3 })).body;
+  const members = (await api.request('/api/members?status=active', { token })).body.items;
+  for (const member of members.slice(0, 2)) {
+    const booked = await api.request('/api/bookings', {
+      method: 'POST', token, body: { classId: session.id, memberId: member.id },
+    });
+    assert.equal(booked.status, 201);
+  }
+
+  const res = await api.request(`/api/classes/${session.id}`, {
+    method: 'PATCH', token, body: { capacity: 1 },
+  });
+  assert.equal(res.status, 409);
+  assert.match(res.body.error.message, /already booked/i);
+});
+\end{lstlisting}
+
+Il test verifica lo stato \emph{e} il messaggio: una regressione che
+restituisse 409 con un messaggio incomprensibile verrebbe intercettata. La
+prima stesura di questo test controllava per errore un 422 prodotto dalla
+validazione (\texttt{capacity: 0} viola il minimo), senza mai esercitare la
+regola di dominio; è stato corretto per prenotare due posti e ridurre la
+capienza a uno, che è il caso reale.
+
+\section{Test del front end}
+
+Sei file in \texttt{tests/unit/}, scritti per Vitest con \texttt{@vue/test-utils}
+e ambiente jsdom.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lp{8.4cm}}
+\toprule
+\textbf{File} & \textbf{Oggetto della verifica} \\
+\midrule
+format.spec.ts      & Importi, iniziali, conversione per datetime-local \\
+useAsync.spec.ts    & Stato di caricamento, conservazione del valore dopo un errore, estrazione degli errori per campo, ripristino \\
+StatusBadge.spec.ts & Mappatura di ogni stato sul tono cromatico, compreso il caso sconosciuto \\
+BaseButton.spec.ts  & Slot, evento di clic, disabilitazione durante il caricamento \\
+DataState.spec.ts   & I quattro stati e l'evento di nuovo tentativo \\
+auth-store.spec.ts  & Accesso riuscito, credenziali errate, uscita, contenuto di localStorage \\
+\bottomrule
+\end{tabular}
+\caption{Test unitari del front end}
+\end{table}
+
+Come già detto nel capitolo \ref{cap:introduzione}, questi test sono scritti
+ma non ancora eseguiti, perché l'ambiente di sviluppo non ha potuto installare
+le dipendenze. Vanno eseguiti con \texttt{npm run test} alla prima
+installazione.
+
+\chapter{Sicurezza}
+\label{cap:sicurezza}
+
+\section{Cosa è già protetto}
+
+\begin{description}
+  \item[Password.] Mai in chiaro: scrypt con sale casuale per utente e
+        confronto in tempo costante.
+  \item[Token.] Firma HS256 verificata prima di leggere il payload, algoritmo
+        non negoziabile dall'intestazione del token, scadenza controllata a
+        ogni richiesta, ruolo riletto dall'archivio e non fidato dal token.
+  \item[Enumerazione degli utenti.] Il login risponde allo stesso modo per
+        email inesistente e password sbagliata.
+  \item[Mass assignment.] La validazione a lista bianca scarta ogni campo non
+        previsto dallo schema, quindi un client non può promuoversi
+        \texttt{admin} passando un campo in più.
+  \item[Esaurimento di risorse.] Corpo delle richieste limitato a 512 KB,
+        \texttt{pageSize} a 100, elenco ingressi a 500 record.
+  \item[XSS.] Vue applica l'escape dell'interpolazione e nel progetto non
+        compare mai \texttt{v-html}, quindi un nome contenente marcatori HTML
+        viene mostrato come testo.
+  \item[CORS.] Riflette solo le origini configurate, con \texttt{Vary: Origin};
+        nessun \texttt{*} indiscriminato.
+  \item[Fughe di informazioni.] Gli errori inattesi diventano un 500 generico;
+        i dettagli restano nei log del server.
+\end{description}
+
+\section{Cosa va affrontato prima di un uso reale}
+
+\begin{enumerate}
+  \item \textbf{Token in localStorage.} È comodo e sopravvive al
+        ricaricamento, ma è leggibile da qualunque script che riesca a girare
+        nella pagina. La difesa robusta è un cookie \texttt{httpOnly} con
+        protezione CSRF.
+  \item \textbf{Nessun limite sui tentativi di accesso.} L'endpoint di login
+        accetta un numero illimitato di richieste. Serve un contatore per
+        indirizzo IP e per account, con ritardo progressivo.
+  \item \textbf{Nessun rinnovo del token.} Alla scadenza delle dodici ore si
+        deve rifare l'accesso; manca la coppia token di accesso / token di
+        rinnovo.
+  \item \textbf{HTTPS.} Il server parla HTTP in chiaro: va messo dietro un
+        proxy che termini TLS. Senza, il token viaggia leggibile sulla rete.
+  \item \textbf{Segreto in produzione.} \texttt{JWT\_SECRET} va impostato
+        davvero; l'avviso all'avvio è un promemoria, non una protezione.
+  \item \textbf{Dati personali.} Un archivio di soci ricade sotto il GDPR:
+        servono cifratura a riposo, politiche di conservazione e una procedura
+        di cancellazione documentata.
+\end{enumerate}
+
+\chapter{Esecuzione e distribuzione}
+\label{cap:esecuzione}
+
+\section{Avvio in sviluppo}
+
+Due terminali. Prima l'API, che non richiede installazione:
+
+\begin{lstlisting}[caption={Avvio del server}]
+cd server
+npm start          # http://localhost:4000, crea e popola data/db.json
+\end{lstlisting}
+
+Poi il front end:
+
+\begin{lstlisting}[caption={Avvio dell'interfaccia}]
+npm install        # Vue, Vite, Pinia, Vitest
+npm run dev        # http://localhost:5173, con proxy su /api
+\end{lstlisting}
+
+Credenziali dimostrative: \texttt{admin@gym.test} / \texttt{admin123} per il
+ruolo amministratore, \texttt{staff@gym.test} / \texttt{staff123} per la
+reception.
+
+\section{Script disponibili}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lp{8.2cm}}
+\toprule
+\textbf{Comando} & \textbf{Effetto} \\
+\midrule
+npm run dev         & Server di sviluppo Vite \\
+npm run dev:server  & API con ricarica automatica (\texttt{node --watch}) \\
+npm run build       & Controllo dei tipi e build di produzione in \texttt{dist/} \\
+npm run type-check  & Solo \texttt{vue-tsc --noEmit} \\
+npm run test        & Test unitari del front end \\
+npm run test:server & Test di integrazione dell'API \\
+npm run seed        & Riscrive l'archivio dai dati di esempio \\
+\bottomrule
+\end{tabular}
+\caption{Script di npm}
+\end{table}
+
+\section{Variabili d'ambiente}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llp{5.6cm}}
+\toprule
+\textbf{Variabile} & \textbf{Predefinito} & \textbf{Uso} \\
+\midrule
+PORT         & 4000 & Porta di ascolto dell'API \\
+JWT\_SECRET  & valore di sviluppo & Firma dei token; obbligatorio in produzione \\
+JWT\_TTL     & 43200 & Durata del token in secondi (12 ore) \\
+DATA\_FILE   & ./data/db.json & Percorso dell'archivio \\
+CORS\_ORIGIN & http://localhost:5173 & Origini autorizzate, separate da virgola \\
+VITE\_API\_URL & vuoto & URL dell'API; vuoto significa proxy di sviluppo \\
+VITE\_APP\_TITLE & Ironwood Gym & Nome mostrato nel titolo della pagina \\
+\bottomrule
+\end{tabular}
+\caption{Configurazione per ambiente}
+\end{table}
+
+\section{Distribuzione}
+
+Il front end compilato è un insieme di file statici: si serve da qualunque
+hosting, impostando \texttt{VITE\_API\_URL} sull'indirizzo pubblico dell'API
+oppure inoltrando \texttt{/api} al server tramite reverse proxy. Poiché
+l'applicazione usa la modalità \emph{history} del router, il server statico
+deve rimandare le rotte sconosciute a \texttt{index.html}, altrimenti un
+ricaricamento su \texttt{/members/123} produce un 404.
+
+L'API è un processo Node senza dipendenze: si avvia con un gestore di processi
+(systemd, pm2, un container) e ha bisogno di scrivere nella directory
+dell'archivio. Poiché tiene i dati in memoria e scrive su un file, \emph{non}
+può essere replicata su più istanze: due processi sovrascriverebbero a
+vicenda lo stesso file. La replica richiede prima il passaggio a un database
+vero, che è circoscritto alla sostituzione di \texttt{db/store.js}.
+
+\chapter{Limiti noti e sviluppi futuri}
+\label{cap:limiti}
+
+\section{Limiti dichiarati}
+
+\begin{enumerate}
+  \item \textbf{Front end non eseguito.} Vedi il capitolo
+        \ref{cap:introduzione}: dipendenze non installabili nell'ambiente di
+        sviluppo, quindi niente \texttt{vue-tsc}, niente Vitest, niente build.
+  \item \textbf{Archivio a file singolo.} Tutto in memoria, riscritto per
+        intero a ogni modifica. Adeguato a migliaia di record, non a
+        centinaia di migliaia.
+  \item \textbf{Nessuna transazione.} Le operazioni composte (cancellazione a
+        cascata di un socio) non sono atomiche: un crash a metà può lasciare
+        i dati parzialmente aggiornati.
+  \item \textbf{Nessuna concorrenza reale.} Node è a thread singolo e le
+        operazioni sono sincrone, quindi non ci sono corse fra richieste; ma
+        una seconda istanza del processo corromperebbe l'archivio.
+  \item \textbf{Cancellazione fisica.} Soci e corsi vengono rimossi davvero,
+        insieme al loro storico. Per un uso contabile serve una cancellazione
+        logica.
+  \item \textbf{Nessuna paginazione su corsi, ingressi e prenotazioni.} Solo i
+        soci sono paginati; gli altri elenchi hanno un tetto ma non pagine.
+  \item \textbf{Interfaccia in inglese.} I testi sono scritti nei template, non
+        estratti in file di traduzione.
+\end{enumerate}
+
+\section{Estensioni naturali}
+
+\begin{description}
+  \item[Ciclo di vita dell'abbonamento.] Rinnovo automatico, scadenza
+        pianificata, passaggio di stato da \texttt{active} a \texttt{expired}
+        senza intervento manuale.
+  \item[Crediti lezione.] Il campo \texttt{classCredits} esiste nei piani ma
+        non viene ancora consumato dalle prenotazioni.
+  \item[Portale del socio.] Un secondo ruolo che permetta all'iscritto di
+        prenotare da solo, riusando gli stessi endpoint con un filtro sul
+        proprio identificativo.
+  \item[Corsi ricorrenti.] Oggi ogni lezione è un record separato; servirebbe
+        una regola di ripetizione settimanale con eccezioni.
+  \item[Pagamenti.] Registrazione degli incassi e collegamento a un fornitore
+        esterno; il ricavo mensile diventerebbe un dato reale invece di una
+        stima.
+  \item[Esportazioni.] CSV di soci e presenze per la contabilità.
+  \item[Test end-to-end.] Playwright per i tre flussi del capitolo
+        \ref{cap:flussi}, a completare la piramide dei test.
+\end{description}
+
+\chapter{Riepilogo dei file}
+\label{cap:riepilogo}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrp{6.8cm}}
+\toprule
+\textbf{File} & \textbf{Righe} & \textbf{Responsabilità} \\
+\midrule
+\multicolumn{3}{l}{\textbf{server/src}} \\
+config.js               & 23  & Configurazione da ambiente \\
+app.js                  & 81  & Pipeline della richiesta \\
+index.js                & 27  & Avvio e spegnimento ordinato \\
+lib/errors.js           & 36  & Errori con stato HTTP \\
+lib/http.js             & 94  & Corpo, risposte, traduzione degli errori \\
+lib/router.js           & 81  & Instradamento con parametri \\
+lib/validate.js         & 134 & Validazione dichiarativa \\
+lib/auth.js             & 82  & scrypt e JWT HS256 \\
+db/store.js             & 115 & Archivio JSON atomico \\
+db/seed.js              & 211 & Dati dimostrativi \\
+routes/index.js         & 156 & Endpoint e guardie di ruolo \\
+services/auth-service.js     & 45  & Accesso e identità \\
+services/members-service.js  & 130 & Soci \\
+services/plans-service.js    & 77  & Abbonamenti \\
+services/trainers-service.js & 73  & Istruttori \\
+services/classes-service.js  & 142 & Corsi \\
+services/bookings-service.js & 130 & Prenotazioni \\
+services/checkins-service.js & 79  & Ingressi \\
+services/stats-service.js    & 112 & Aggregazioni \\
+\midrule
+\multicolumn{3}{l}{\textbf{src (front end)}} \\
+types/index.ts          & 170 & Tipi di dominio \\
+services/api-client.ts  & 103 & Client HTTP ed errori tipizzati \\
+services/gym-service.ts & 128 & Endpoint tipizzati \\
+utils/format.ts         & 69  & Formattazione \\
+composables/useAsync.ts & 60  & Caricamento, errore, dati \\
+composables/useDebouncedRef.ts & 28 & Ricerca con ritardo \\
+store/auth.ts           & 64  & Sessione \\
+store/gym.ts            & 61  & Cache dei dati di riferimento \\
+store/notifications.ts  & 39  & Notifiche temporanee \\
+router/index.ts         & 102 & Rotte e guardia \\
+App.vue                 & 215 & Struttura di pagina \\
+assets/main.css         & 141 & Variabili e stili globali \\
+components/base (6 file) & 566 & Mattoni generici \\
+components/gym (5 file)  & 526 & Componenti di dominio \\
+views (10 file)          & 2388 & Una vista per rotta \\
+\bottomrule
+\end{tabular}
+\caption{Mappa del codice sorgente}
+\end{table}
+
+\vspace{1em}
+
+Il progetto ammonta a circa 6540 righe di codice sorgente più 845 righe di
+test. Il server, verificato, è pronto all'uso; il front end è completo nella
+scrittura e attende la prima esecuzione su una macchina con accesso al registro
+npm.
+
+\end{document}
