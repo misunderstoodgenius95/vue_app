@@ -1,0 +1,16 @@
+{
+  "name": "@gym/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Gym management REST API built on the Node.js standard library",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "seed": "node src/db/seed.js --force",
+    "test": "node --test tests/*.test.js"
+  }
+}

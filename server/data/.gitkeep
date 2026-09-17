@@ -1,0 +1,1 @@
+# Keeps the datastore directory in version control; db.json is generated on first boot.
